@@ -1,0 +1,99 @@
+# PLANIE v2.0 — One-Click AI-Powered Technical Estimation Platform
+
+**PLANIE** (*Plan + Genie*) is a production-ready technical estimation and project planning platform built for **Shimizu Corporation Indonesia — Engineering & Planning Department**.
+
+PLANIE ingests consultant technical specifications and drawings (`.pdf`, `.dxf`, `.png`, `.jpg`) and/or MS Project schedules (`.xlsx`, `.csv`, MSPDI `.xml`), benchmarks them against Shimizu's historical SharePoint project data bank, renders an interactive RBAC-filtered estimation dashboard with a **WBS Task Editor**, **AI Genie Assistant**, **Mandatory Human Review Gate**, **Pilot KPI Telemetry**, and **1-Click PowerPoint (.pptx) Deck Export**.
+
+---
+
+## 1. Quick Start & Local Development
+
+### Prerequisites
+- **Python 3.11+** (`backend/.venv` managed via `uv`)
+- **Node.js 22+** (`%LOCALAPPDATA%\Programs\nodejs` or system `PATH`)
+
+### Start Locally (Hybrid Graceful Fallback Mode)
+Without any external API keys, PLANIE boots cleanly using local SQLite, `historical_projects.json`, deterministic rule-based AI Genie, and local JWT demo accounts:
+```powershell
+# Start Backend + Frontend with Alembic migration check & health wait
+powershell -ExecutionPolicy Bypass -File .\scripts\start_planie.ps1
+
+# Reset demo SQLite database safely (backs up existing DB & prints demo logins)
+powershell -ExecutionPolicy Bypass -File .\scripts\reset_demo.ps1
+```
+- **Frontend UI:** http://127.0.0.1:5173
+- **Backend API & Swagger Docs:** http://127.0.0.1:8000/docs
+
+### Offline Local LLM Quickstart (Microsoft Foundry Local)
+Run AI Genie 100% locally on your Windows laptop with zero external API keys or data leaving your machine (weights cache to `%USERPROFILE%\.foundry\cache\models`, outside OneDrive and Git):
+```powershell
+# 1. One-time setup: installs Foundry Local (user scope), caches model, configures backend/.env
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_local_llm.ps1
+
+# 2. Normal startup: automatically syncs Foundry's dynamic localhost port before launching FastAPI
+powershell -ExecutionPolicy Bypass -File .\scripts\start_planie.ps1
+```
+See [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md) for model choices (`qwen2.5-0.5b-instruct-generic-cpu:4` vs. `phi-4-mini`), `-SkipFoundryCheck`, and `rule_engine` fallback behavior.
+
+---
+
+## 2. Demo Credentials & Role-Based Access Control (RBAC)
+
+When `AUTH_MODE=hybrid` or `local`, quick-switch demo cards are displayed on `/login` (password: `planie2026`):
+
+| Role | Demo Account | Authorized Modes & Guardrails |
+| :--- | :--- | :--- |
+| **Project Manager / Tender PM** | `pm@shimizu-dx.com` (`Nabil Visi Samawi`) | Full access to **PM**, **Construction**, and **Procurement** modes; System Readiness & SharePoint Sync; Assumptions & WBS Task Editor; Human Review Sign-Off; Pilot KPI Summary & CSV Export; Final `.pptx` Export. |
+| **Construction Manager (CM)** | `cm@shimizu-dx.com` (`Astiti Dana Oktaviani`) | **Construction Mode** only. Commercial cost/margin/cash-flow modules and unit $/m² fields are redacted server-side (`build_dashboard_response()` and AI Genie prompt sanitization). |
+| **Procurement Manager** | `procurement@shimizu-dx.com` (`Shafa Nabiila Putri Melson`) | **Procurement Mode** only: S-Curve, Monthly Progress Claims, Long-Lead Equipment/Material PO dates & Cash Flow schedule. |
+
+---
+
+## 3. Enterprise Configuration & Environment Variables
+
+Copy `.env.example` (or `backend/.env.example`) to `.env`. Never commit `.env` (ignored by `.gitignore`).
+
+| Module | Key Environment Variables | Local Fallback Behavior |
+| :--- | :--- | :--- |
+| **SharePoint / MS Graph** | `SHAREPOINT_TENANT_ID`, `SHAREPOINT_CLIENT_ID`, `SHAREPOINT_CLIENT_SECRET`, `SHAREPOINT_SITE_ID`, `SHAREPOINT_LIST_ID`, `SHAREPOINT_CACHE_TTL_SECONDS`, `LOCAL_BENCHMARK_XLSX_PATH` | Uses OneDrive/local `.xlsx` if `LOCAL_BENCHMARK_XLSX_PATH` is set, else `backend/data/historical_projects.json` (6 Shimizu benchmarks) |
+| **Live AI Genie & Vision** | `LLM_PROVIDER=auto\|gemini\|openai\|rule_engine`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | Deterministic engineering rule engine (`rule_engine`) |
+| **Scanned PDF / Drawing OCR** | `OCR_MAX_PAGES`, `OCR_TEXT_DENSITY_THRESHOLD`, `TESSERACT_CMD` (or `GEMINI_API_KEY`/`OPENAI_API_KEY` for Vision AI) | Selectable text PDFs + DXF parsed natively; scanned PDFs fall back gracefully with `ocr_unavailable_fallback` |
+| **Microsoft Entra ID SSO** | `AUTH_MODE=local\|entra\|hybrid`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_AUDIENCE`, `ENTRA_API_SCOPE`, `ENTRA_ROLE_MAP_JSON`, `VITE_ENTRA_*` | Local JWT + demo persona switcher |
+| **Database & Migrations** | `DATABASE_URL` (`sqlite:///...` or `postgresql+psycopg://...`), `DB_AUTO_CREATE` | Local `backend/planie.db` SQLite |
+| **HTTP Security** | `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `MAX_UPLOAD_MB`, `RATE_LIMIT_LOGIN_PER_MINUTE`, `RATE_LIMIT_CHAT_PER_MINUTE` | Localhost CORS origins + security headers + rate limiting |
+
+---
+
+## 4. Database Migrations (Alembic) & Docker Deployment
+
+```powershell
+# Run Alembic migrations against configured DATABASE_URL
+backend\.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head
+backend\.venv\Scripts\alembic.exe -c backend\alembic.ini check
+
+# Production Docker Compose (PostgreSQL 16 + FastAPI + Nginx SPA)
+docker compose up -d --build
+```
+See [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) for Shimizu internal server setup, Microsoft Entra ID App Registration (`PLANIE.PM` / `PLANIE.CM` / `PLANIE.Procurement`), and SharePoint Graph permissions.
+
+---
+
+## 5. Automated Tests & Build Verification
+
+```powershell
+# Backend pytest suite (unit + integration + RBAC + Alembic + Docker config checks)
+backend\.venv\Scripts\pytest.exe backend/tests -v
+
+# Frontend TypeScript & Vite production build
+cd frontend
+npm run build
+```
+
+---
+
+## 6. Architecture & Product Documentation
+
+- [docs/PLANIE_v2_PRD.md](docs/PLANIE_v2_PRD.md) — Product Requirements Document (Business KPIs, RBAC Governance Matrix, `FR-01`–`FR-09`, `NFR-01`–`NFR-07`, Dual-Track Roadmap & Risks)
+- [docs/PLANIE_v2_ARCHITECTURE.md](docs/PLANIE_v2_ARCHITECTURE.md) — System & Technical Architecture Document (C4 Diagrams, Service Internals, AI/Estimation/Parser Flows, ERD, Security, API & Env Reference)
+- [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) — Shimizu Enterprise Server, Entra ID SSO & SharePoint Graph Deployment Guide
+- [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md) — Offline Microsoft Foundry Local Setup, Model Cache & Dynamic Port Sync Guide

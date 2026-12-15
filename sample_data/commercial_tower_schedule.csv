@@ -1,0 +1,29 @@
+Task_ID,WBS,Task_Name,Phase,Duration_Days,Start_Date,Finish_Date,Predecessors,Percent_Complete,Resource_Group
+1,1.1,Site Mobilization & Temporary Office Setup (420 sqm),Substructure,25,2026-06-01,2026-07-03,,100,CSA
+2,1.2,Bored Foundation Piling (D1000-D1200mm - 280 Piles),Substructure,65,2026-06-15,2026-09-11,1SS+10d,100,CSA
+3,1.3,Perimeter Diaphragm Wall & Ground Anchors,Substructure,55,2026-07-15,2026-09-29,2SS+20d,100,CSA
+4,1.4,Basement Excavation Level B1 to B3 (88000 m3),Substructure,60,2026-09-10,2026-12-02,2;3FS-10d,92,CSA
+5,1.5,Mat Foundation Rebar & Mass Concrete Pour (4200 m3),Substructure,30,2026-11-18,2026-12-29,4FS-10d,95,CSA
+6,1.6,Basement B3-B1 Slabs & Waterproofing,Substructure,48,2026-12-15,2027-02-19,5FS-8d,88,CSA
+7,2.1,Tower Crane TC-01 & TC-02 Erection & Commissioning,Superstructure,15,2026-11-25,2026-12-15,4,100,CSA
+8,2.2,Core Wall Hydraulic Jumpform L1 to L16,Superstructure,95,2027-01-18,2027-05-28,6FS-15d;7,78,CSA
+9,2.3,Podium & Tower Floor Slabs Level 1-2,Superstructure,35,2027-02-08,2027-03-26,6,85,CSA
+10,2.4,Tower PT Slab Cycle Level 3-8,Superstructure,50,2027-03-15,2027-05-21,8SS+35d;9,48,CSA
+11,2.5,Passenger Hoist PH-01 & PH-02 Twin-Cage Installation,Superstructure,14,2027-04-05,2027-04-23,10SS+15d,100,CSA
+12,2.6,Core Wall Hydraulic Jumpform L17 to L32 + Roof,Superstructure,95,2027-05-31,2027-10-08,8,24,CSA
+13,2.7,Tower PT Slab Cycle Level 9-20,Superstructure,85,2027-05-24,2027-09-17,10,16,CSA
+14,2.8,Outrigger Structural Steel Belt Truss (L16 & Roof),Superstructure,40,2027-08-16,2027-10-08,12SS+50d;13SS+55d,0,Steel
+15,2.9,Tower PT Slab Cycle Level 21-32 & Helipad Roof,Superstructure,85,2027-09-20,2028-01-14,13;14SS+20d,0,CSA
+16,3.1,Unitized Curtain Wall Visual Mockup & Wind Tunnel Test,Facade,45,2027-01-11,2027-03-12,7,100,Facade
+17,3.2,Curtain Wall Brackets & Unitized Panels L2-L12,Facade,75,2027-04-12,2027-07-23,10SS+20d;16,36,Facade
+18,3.3,Curtain Wall Unitized Panels L13-L24,Facade,75,2027-07-26,2027-11-05,17;13SS+40d,0,Facade
+19,3.4,Curtain Wall Unitized Panels L25-Roof & Crown Feature,Facade,65,2027-11-08,2028-02-04,18;15SS+30d,0,Facade
+20,3.5,Podium Double-Height Spider Glazing & Canopy,Facade,50,2027-09-06,2027-11-12,9;17,0,Facade
+21,4.1,Basement MEP Plantrooms & Fire Tank Piping Rough-In,Finishing,75,2027-02-22,2027-06-04,6,52,MEP
+22,4.2,MEP Risers & Floor Rough-In (HVAC/Elec/Plumbing) L1-L16,Finishing,110,2027-04-19,2027-09-17,10SS+25d,18,MEP
+23,4.3,20kV Substation Switchgear & Chiller Plant Rigging,Finishing,65,2027-08-02,2027-10-30,21,0,MEP
+24,4.4,High-Speed Elevator Guide Rails & Car Installation,Finishing,115,2027-09-06,2028-02-11,12FS-20d,0,MEP
+25,4.5,MEP Risers & Floor Rough-In L17-L32,Finishing,105,2027-09-20,2028-02-11,22;13,0,MEP
+26,4.6,"Architectural Blockwork, Screed & Ceiling Fit-Out L1-L16",Finishing,110,2027-07-19,2027-12-17,17;22SS+60d,5,CSA
+27,4.7,Architectural Lobby & Upper Floors Fit-Out L17-L32,Finishing,105,2027-11-22,2028-04-14,18;25SS+45d;26SS+80d,0,CSA
+28,4.8,"Integrated MEP Testing, Commissioning & TOP Handover",Finishing,45,2028-03-27,2028-05-29,19;23;24;27FS-15d,0,MEP

@@ -1,0 +1,323 @@
+{
+  "repository_metadata": {
+    "source": "Shimizu Indonesia Engineering Department — Historical Project Data Bank",
+    "sharepoint_site_url": "https://shimizucorp.sharepoint.com/sites/IDN-EngineeringDataBank",
+    "document_library": "Shared Documents/Historical_Benchmarks_2021_2026",
+    "last_synced_utc": "2026-12-01T08:30:00Z",
+    "currency": "USD",
+    "benchmark_count": 6
+  },
+  "projects": [
+    {
+      "project_code": "SHZ-JKT-2023-01",
+      "name": "Sudirman Central Grade-A Office Tower",
+      "location": "Jakarta CBD, Indonesia",
+      "project_type": "high_rise_commercial",
+      "completion_year": 2023,
+      "gfa_sqm": 64500,
+      "floors_above": 34,
+      "basements": 3,
+      "structural_system": "RC Core Wall + Post-Tensioned Flat Slab + Outrigger Belt Truss",
+      "facade_system": "Unitized Double-Glazed Low-E Curtain Wall",
+      "actual_duration_months": 24,
+      "unit_cost_usd_per_sqm": 784.0,
+      "cost_distribution_pct": {
+        "structure": 38.5,
+        "mep": 29.5,
+        "temporary_works": 9.5,
+        "equipment": 11.0,
+        "preliminary_overheads": 11.5
+      },
+      "phase_windows_norm": {
+        "substructure": [0.0, 0.28],
+        "superstructure": [0.20, 0.72],
+        "facade": [0.42, 0.86],
+        "finishing": [0.52, 1.0]
+      },
+      "equipment_ratios": {
+        "sqm_per_tower_crane": 32000,
+        "sqm_per_passenger_hoist": 31000,
+        "sqm_per_concrete_pump": 31500,
+        "excavators_per_20k_sqm": 1.0,
+        "mobile_cranes_base": 1
+      },
+      "manpower_benchmarks": {
+        "peak_workers_per_10k_sqm": 39.7,
+        "csa_share_pct": 66.0,
+        "mep_share_pct": 34.0,
+        "trade_shares_pct": {
+          "formwork": 25.0,
+          "rebar": 21.0,
+          "concrete": 13.0,
+          "mep": 28.0,
+          "steel": 13.0
+        }
+      },
+      "procurement_lead_times_weeks": [
+        { "item": "Luffing Jib Tower Cranes (TC-01 / TC-02)", "category": "Heavy Plant", "lead_weeks": 10, "required_on_site_month": 3 },
+        { "item": "Unitized Low-E Curtain Wall Mockup & Extrusions", "category": "Façade Package", "lead_weeks": 22, "required_on_site_month": 10 },
+        { "item": "HV 20kV Switchgear & Cast-Resin Transformers", "category": "MEP Electrical", "lead_weeks": 26, "required_on_site_month": 14 },
+        { "item": "Water-Cooled Centrifugal Chillers (3 x 650 TR)", "category": "MEP HVAC", "lead_weeks": 24, "required_on_site_month": 14 },
+        { "item": "High-Speed Gearless Passenger Elevators", "category": "Vertical Transport", "lead_weeks": 28, "required_on_site_month": 15 }
+      ]
+    },
+    {
+      "project_code": "SHZ-JKT-2024-05",
+      "name": "Mega Kuningan Corporate HQ Tower",
+      "location": "South Jakarta, Indonesia",
+      "project_type": "high_rise_commercial",
+      "completion_year": 2024,
+      "gfa_sqm": 58000,
+      "floors_above": 30,
+      "basements": 3,
+      "structural_system": "RC Shear Core + Conventional RC Beam-Slab",
+      "facade_system": "Unitized Curtain Wall + Aluminum Sun Louvers",
+      "actual_duration_months": 23,
+      "unit_cost_usd_per_sqm": 783.5,
+      "cost_distribution_pct": {
+        "structure": 39.0,
+        "mep": 29.0,
+        "temporary_works": 9.0,
+        "equipment": 11.2,
+        "preliminary_overheads": 11.8
+      },
+      "phase_windows_norm": {
+        "substructure": [0.0, 0.27],
+        "superstructure": [0.19, 0.71],
+        "facade": [0.40, 0.85],
+        "finishing": [0.50, 1.0]
+      },
+      "equipment_ratios": {
+        "sqm_per_tower_crane": 30000,
+        "sqm_per_passenger_hoist": 30000,
+        "sqm_per_concrete_pump": 30000,
+        "excavators_per_20k_sqm": 1.0,
+        "mobile_cranes_base": 1
+      },
+      "manpower_benchmarks": {
+        "peak_workers_per_10k_sqm": 39.6,
+        "csa_share_pct": 67.0,
+        "mep_share_pct": 33.0,
+        "trade_shares_pct": {
+          "formwork": 26.0,
+          "rebar": 21.0,
+          "concrete": 13.0,
+          "mep": 27.0,
+          "steel": 13.0
+        }
+      },
+      "procurement_lead_times_weeks": [
+        { "item": "Hammerhead Tower Cranes", "category": "Heavy Plant", "lead_weeks": 9, "required_on_site_month": 3 },
+        { "item": "Unitized Curtain Wall System", "category": "Façade Package", "lead_weeks": 20, "required_on_site_month": 9 },
+        { "item": "Main LV/MV Switchboards & Busduct", "category": "MEP Electrical", "lead_weeks": 24, "required_on_site_month": 13 },
+        { "item": "Centrifugal Chiller Plant & Cooling Towers", "category": "MEP HVAC", "lead_weeks": 22, "required_on_site_month": 13 },
+        { "item": "Destination-Control Elevators", "category": "Vertical Transport", "lead_weeks": 26, "required_on_site_month": 14 }
+      ]
+    },
+    {
+      "project_code": "SHZ-JKT-2022-04",
+      "name": "Thamrin Mixed-Use Podium & Executive Tower",
+      "location": "Central Jakarta, Indonesia",
+      "project_type": "mixed_use",
+      "completion_year": 2022,
+      "gfa_sqm": 82000,
+      "floors_above": 38,
+      "basements": 4,
+      "structural_system": "Top-Down Diaphragm Wall Basement + RC Core & Composite Columns",
+      "facade_system": "Unitized Curtain Wall + Retail Spider Glazing",
+      "actual_duration_months": 28,
+      "unit_cost_usd_per_sqm": 815.0,
+      "cost_distribution_pct": {
+        "structure": 37.5,
+        "mep": 30.5,
+        "temporary_works": 10.0,
+        "equipment": 10.5,
+        "preliminary_overheads": 11.5
+      },
+      "phase_windows_norm": {
+        "substructure": [0.0, 0.30],
+        "superstructure": [0.22, 0.74],
+        "facade": [0.44, 0.87],
+        "finishing": [0.54, 1.0]
+      },
+      "equipment_ratios": {
+        "sqm_per_tower_crane": 28500,
+        "sqm_per_passenger_hoist": 28000,
+        "sqm_per_concrete_pump": 32000,
+        "excavators_per_20k_sqm": 1.1,
+        "mobile_cranes_base": 2
+      },
+      "manpower_benchmarks": {
+        "peak_workers_per_10k_sqm": 38.8,
+        "csa_share_pct": 65.0,
+        "mep_share_pct": 35.0,
+        "trade_shares_pct": {
+          "formwork": 24.0,
+          "rebar": 20.0,
+          "concrete": 13.0,
+          "mep": 29.0,
+          "steel": 14.0
+        }
+      },
+      "procurement_lead_times_weeks": [
+        { "item": "3x High-Capacity Luffing Tower Cranes", "category": "Heavy Plant", "lead_weeks": 12, "required_on_site_month": 3 },
+        { "item": "Podium & Tower Curtain Wall Packages", "category": "Façade Package", "lead_weeks": 24, "required_on_site_month": 12 },
+        { "item": "Emergency Diesel Generators (3 x 2000 kVA)", "category": "MEP Electrical", "lead_weeks": 28, "required_on_site_month": 16 }
+      ]
+    },
+    {
+      "project_code": "SHZ-CKR-2024-02",
+      "name": "Cikarang Precision Manufacturing & EV Assembly Plant",
+      "location": "GIIC Cikarang, West Java",
+      "project_type": "industrial_factory",
+      "completion_year": 2024,
+      "gfa_sqm": 48000,
+      "floors_above": 2,
+      "basements": 0,
+      "structural_system": "PCa Spun Piles + Long-Span PEB Structural Steel Truss + Superflat Floor Slab",
+      "facade_system": "Insulated PIR Sandwich Metal Cladding + Louvers",
+      "actual_duration_months": 16,
+      "unit_cost_usd_per_sqm": 620.0,
+      "cost_distribution_pct": {
+        "structure": 35.0,
+        "mep": 34.0,
+        "temporary_works": 8.0,
+        "equipment": 11.5,
+        "preliminary_overheads": 11.5
+      },
+      "phase_windows_norm": {
+        "substructure": [0.0, 0.25],
+        "superstructure": [0.18, 0.62],
+        "facade": [0.40, 0.78],
+        "finishing": [0.50, 1.0]
+      },
+      "equipment_ratios": {
+        "sqm_per_tower_crane": 55000,
+        "sqm_per_passenger_hoist": 60000,
+        "sqm_per_concrete_pump": 26000,
+        "excavators_per_20k_sqm": 1.3,
+        "mobile_cranes_base": 3
+      },
+      "manpower_benchmarks": {
+        "peak_workers_per_10k_sqm": 43.5,
+        "csa_share_pct": 58.0,
+        "mep_share_pct": 42.0,
+        "trade_shares_pct": {
+          "formwork": 16.0,
+          "rebar": 15.0,
+          "concrete": 15.0,
+          "mep": 32.0,
+          "steel": 22.0
+        }
+      },
+      "procurement_lead_times_weeks": [
+        { "item": "Long-Span Structural Steel Trusses (3,200 MT)", "category": "Structural Steel", "lead_weeks": 14, "required_on_site_month": 4 },
+        { "item": "Cleanroom AHU & Process Exhaust Scrubbers", "category": "MEP Process", "lead_weeks": 22, "required_on_site_month": 8 },
+        { "item": "20kV Substation & Process Busbar Trunking", "category": "MEP Electrical", "lead_weeks": 24, "required_on_site_month": 9 },
+        { "item": "Overhead Factory Gantry Cranes (20T)", "category": "Process Plant", "lead_weeks": 20, "required_on_site_month": 10 }
+      ]
+    },
+    {
+      "project_code": "SHZ-BSD-2023-06",
+      "name": "BSD Smart Residential Twin Towers",
+      "location": "BSD City, Tangerang",
+      "project_type": "residential",
+      "completion_year": 2023,
+      "gfa_sqm": 54000,
+      "floors_above": 28,
+      "basements": 2,
+      "structural_system": "Aluminum System Formwork RC Shear Wall + Precast Facade Spandrels",
+      "facade_system": "Precast Architectural Concrete + Aluminum Sliding Windows",
+      "actual_duration_months": 22,
+      "unit_cost_usd_per_sqm": 685.0,
+      "cost_distribution_pct": {
+        "structure": 40.0,
+        "mep": 26.0,
+        "temporary_works": 9.5,
+        "equipment": 11.5,
+        "preliminary_overheads": 13.0
+      },
+      "phase_windows_norm": {
+        "substructure": [0.0, 0.25],
+        "superstructure": [0.20, 0.70],
+        "facade": [0.38, 0.84],
+        "finishing": [0.46, 1.0]
+      },
+      "equipment_ratios": {
+        "sqm_per_tower_crane": 28000,
+        "sqm_per_passenger_hoist": 27000,
+        "sqm_per_concrete_pump": 28000,
+        "excavators_per_20k_sqm": 0.9,
+        "mobile_cranes_base": 1
+      },
+      "manpower_benchmarks": {
+        "peak_workers_per_10k_sqm": 41.6,
+        "csa_share_pct": 70.0,
+        "mep_share_pct": 30.0,
+        "trade_shares_pct": {
+          "formwork": 27.0,
+          "rebar": 22.0,
+          "concrete": 14.0,
+          "mep": 26.0,
+          "steel": 11.0
+        }
+      },
+      "procurement_lead_times_weeks": [
+        { "item": "Aluminum System Formwork Sets (2 Towers)", "category": "Temporary Works", "lead_weeks": 12, "required_on_site_month": 4 },
+        { "item": "Residential Passenger & Service Elevators", "category": "Vertical Transport", "lead_weeks": 24, "required_on_site_month": 13 },
+        { "item": "VRV/Split AC Condensers & Sanitary Packages", "category": "MEP Fit-Out", "lead_weeks": 16, "required_on_site_month": 12 }
+      ]
+    },
+    {
+      "project_code": "SHZ-BKS-2025-01",
+      "name": "Bekasi Hyperscale Tier-III Data Center (24 MW IT Load)",
+      "location": "Bekasi Industrial Park, West Java",
+      "project_type": "infrastructure",
+      "completion_year": 2025,
+      "gfa_sqm": 35000,
+      "floors_above": 4,
+      "basements": 1,
+      "structural_system": "Heavy Floor-Loading RC Frame (15 kN/m²) + Base Seismic Isolation",
+      "facade_system": "Precast Blast-Resistant Insulated Panels",
+      "actual_duration_months": 18,
+      "unit_cost_usd_per_sqm": 1180.0,
+      "cost_distribution_pct": {
+        "structure": 27.0,
+        "mep": 51.0,
+        "temporary_works": 6.5,
+        "equipment": 7.5,
+        "preliminary_overheads": 8.0
+      },
+      "phase_windows_norm": {
+        "substructure": [0.0, 0.24],
+        "superstructure": [0.18, 0.58],
+        "facade": [0.38, 0.74],
+        "finishing": [0.42, 1.0]
+      },
+      "equipment_ratios": {
+        "sqm_per_tower_crane": 35000,
+        "sqm_per_passenger_hoist": 35000,
+        "sqm_per_concrete_pump": 25000,
+        "excavators_per_20k_sqm": 1.1,
+        "mobile_cranes_base": 2
+      },
+      "manpower_benchmarks": {
+        "peak_workers_per_10k_sqm": 65.0,
+        "csa_share_pct": 46.0,
+        "mep_share_pct": 54.0,
+        "trade_shares_pct": {
+          "formwork": 16.0,
+          "rebar": 15.0,
+          "concrete": 11.0,
+          "mep": 46.0,
+          "steel": 12.0
+        }
+      },
+      "procurement_lead_times_weeks": [
+        { "item": "DRUPS / 2.5 MVA Backup Diesel Generators (N+1)", "category": "MEP Critical Power", "lead_weeks": 36, "required_on_site_month": 9 },
+        { "item": "150kV/20kV GIS Substation & UPS Skids", "category": "MEP Critical Power", "lead_weeks": 32, "required_on_site_month": 10 },
+        { "item": "Air-Cooled Free-Cooling Chillers & CRAH Units", "category": "MEP Cooling", "lead_weeks": 26, "required_on_site_month": 10 }
+      ]
+    }
+  ]
+}

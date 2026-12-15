@@ -1,0 +1,1261 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import logging
+import re
+import time
+from typing import Annotated, Any
+import uuid
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
+from sqlalchemy.orm import Session, sessionmaker
+
+from backend.auth import (
+    ROLE_ALLOWED_MODES,
+    ROLE_DEFAULT_MODE,
+    get_current_user,
+    require_pm_user,
+)
+from backend.config import SAMPLE_DATA_DIR, settings
+from backend.database import get_db
+from backend.models import (
+    AuditLog,
+    ChatMessage,
+    PilotFeedback,
+    ProjectRun,
+    ProjectTask,
+    ReviewRecord,
+    User,
+)
+from backend.schemas import (
+    AssumptionsModel,
+    ExportPptxRequest,
+    PilotFeedbackCreate,
+    PilotFeedbackResponse,
+    PipelineMilestone,
+    PipelineStatusResponse,
+    ProjectDashboardResponse,
+    ProjectSummaryItem,
+    ProjectTaskResponse,
+    ProjectTasksResponse,
+    ReviewChecklistModel,
+    ReviewRecordResponse,
+    ReviewSignOffRequest,
+    RoleType,
+    UpdateProjectTasksRequest,
+    ViewModeType,
+)
+from backend.security import validate_upload
+from backend.services.estimation_engine import (
+    evaluate_estimation_snapshot,
+    generate_project_estimation,
+    seed_tasks_from_parsed,
+)
+from backend.services.file_parser import ensure_sample_spec_pdf, parse_uploaded_file
+from backend.services.pptx_generator import build_project_pptx
+from backend.services.sample_presets import get_sample_preset_payloads
+from backend.services.schedule_exporter import export_mspdi_xml, export_schedule_excel
+from backend.services.sharepoint_provider import SIMILARITY_WEIGHTS, get_sharepoint_provider
+
+logger = logging.getLogger("planie.projects")
+router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+PIPELINE_STAGES: list[tuple[str, int, str]] = [
+    ("PLAN", 25, "Parsing uploaded PDF specifications, drawings & MS Project schedules..."),
+    ("GENERATE", 55, "Matching project scope against historical SharePoint project benchmarks..."),
+    ("REVIEW", 82, "Calculating Schedule S-Curve, Equipment Gantt, Manpower & Cash Flow models..."),
+    ("LAUNCH", 100, "Dashboard, WBS Task Editor & Context-Aware AI Review Assistant ready."),
+]
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _record_audit(
+    db: Session,
+    project_id: str | None,
+    user: User,
+    action: str,
+    details: dict[str, Any],
+) -> None:
+    db.add(
+        AuditLog(
+            project_id=project_id,
+            user_id=user.id,
+            user_name=user.full_name,
+            action=action,
+            details_json=json.dumps(details, default=str),
+        )
+    )
+
+
+def _summarize_parsed_files(parsed_files: list[dict[str, Any]]) -> dict[str, Any]:
+    sched_files = [f for f in parsed_files if f.get("file_type") == "schedule"]
+    doc_priority = {"specification_pdf": 0, "quantity_survey": 1, "drawing": 2, "schedule": 3}
+    doc_files = sorted(
+        [
+            f
+            for f in parsed_files
+            if f.get("file_type") in ("specification_pdf", "quantity_survey", "drawing")
+            or f.get("detected_gfa_sqm")
+            or f.get("detected_systems")
+        ],
+        key=lambda item: doc_priority.get(str(item.get("file_type")), 9),
+    )
+
+    detected_systems: list[str] = []
+    pdf_pages = 0
+    detected_gfa: float | None = None
+    detected_floors: int | None = None
+    detected_basements: int | None = None
+    detected_structural: str | None = None
+    detected_location: str | None = None
+
+    for pf in doc_files:
+        if pf.get("file_type") != "schedule":
+            pdf_pages += int(pf.get("page_count", pf.get("pages_processed", 0)))
+        if pf.get("detected_gfa_sqm") and detected_gfa is None:
+            detected_gfa = float(pf["detected_gfa_sqm"])
+        if pf.get("detected_floors") is not None and detected_floors is None:
+            detected_floors = int(pf["detected_floors"])
+        if pf.get("detected_basements") is not None and detected_basements is None:
+            detected_basements = int(pf["detected_basements"])
+        if pf.get("detected_structural_system") and not detected_structural:
+            detected_structural = str(pf["detected_structural_system"])
+        if pf.get("detected_location") and not detected_location:
+            detected_location = str(pf["detected_location"])
+        for sys_kw in pf.get("detected_systems", []):
+            if sys_kw not in detected_systems:
+                detected_systems.append(sys_kw)
+
+    total_tasks = sum(int(sf.get("task_count", 0)) for sf in sched_files)
+    detected_dur = next(
+        (sf.get("detected_duration_months") for sf in sched_files if sf.get("detected_duration_months")),
+        None,
+    )
+    excerpts = [pf.get("excerpt", "")[:900] for pf in doc_files if pf.get("excerpt")]
+
+    parsing_telemetry: list[dict[str, Any]] = []
+    document_snippets: list[dict[str, Any]] = []
+    for f in parsed_files:
+        parsing_telemetry.append(
+            {
+                "filename": f.get("filename"),
+                "file_type": f.get("file_type"),
+                "extraction_method": f.get("extraction_method", "native_text"),
+                "pages_processed": int(f.get("pages_processed", f.get("page_count", 1))),
+                "ocr_confidence": f.get("ocr_confidence"),
+                "detected_entities": f.get("detected_entities", {}),
+                "notice": f.get("notice"),
+            }
+        )
+        if f.get("excerpt"):
+            document_snippets.append(
+                {
+                    "filename": f.get("filename"),
+                    "extraction_method": f.get("extraction_method", "native_text"),
+                    "snippet": str(f.get("excerpt", ""))[:300],
+                }
+            )
+
+    return {
+        "schedule_files_count": len(sched_files),
+        "pdf_files_count": len([f for f in parsed_files if f.get("file_type") in ("specification_pdf", "drawing", "quantity_survey")]),
+        "total_tasks_parsed": total_tasks,
+        "total_pdf_pages_parsed": pdf_pages,
+        "detected_gfa_sqm": detected_gfa,
+        "detected_floors": detected_floors,
+        "detected_basements": detected_basements,
+        "detected_structural_system": detected_structural,
+        "detected_location": detected_location,
+        "detected_duration_months": detected_dur,
+        "detected_systems": detected_systems,
+        "spec_excerpt": "\n---\n".join(excerpts)[:1800] if excerpts else "",
+        "parsing_telemetry": parsing_telemetry,
+        "document_snippets": document_snippets,
+    }
+
+
+def _load_latest_task_dicts(db: Session, proj: ProjectRun) -> list[dict[str, Any]]:
+    rows = (
+        db.query(ProjectTask)
+        .filter(ProjectTask.project_id == proj.id, ProjectTask.version == proj.task_version)
+        .order_by(ProjectTask.sort_order.asc(), ProjectTask.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "sort_order": r.sort_order,
+            "wbs_code": r.wbs_code,
+            "task_name": r.task_name,
+            "work_package": r.work_package,
+            "start_week": r.start_week,
+            "duration_weeks": r.duration_weeks,
+            "weight_pct": r.weight_pct,
+            "percent_complete": r.percent_complete,
+        }
+        for r in rows
+    ]
+
+
+def run_estimation_pipeline(
+    bind: Any,
+    project_id: str,
+    uploaded_payloads: list[tuple[str, bytes]],
+    use_sample: bool,
+    pacing: float = 0.0,
+    sample_preset: str = "commercial_tower",
+) -> None:
+    """Executes the 4 real estimation stages (PLAN -> GENERATE -> REVIEW -> LAUNCH) and persists telemetry."""
+    LocalSession = sessionmaker(bind=bind, autoflush=False, autocommit=False, expire_on_commit=False)
+    db = LocalSession()
+    compute_seconds = 0.0
+    milestones: list[dict[str, Any]] = []
+
+    try:
+        proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+        if not proj:
+            return
+
+        # -------- STAGE 1: PLAN (Parse uploaded & sample documents) --------
+        t_start = time.perf_counter()
+        parsed_files: list[dict[str, Any]] = []
+        uploaded_meta: list[dict[str, Any]] = []
+
+        if use_sample:
+            _preset_meta, sample_files = get_sample_preset_payloads(sample_preset)
+            for fname, raw in sample_files:
+                parsed = parse_uploaded_file(raw, fname)
+                parsed_files.append(parsed)
+                uploaded_meta.append(
+                    {
+                        "filename": fname,
+                        "size_bytes": len(raw),
+                        "source": f"sample_preset:{_preset_meta['preset_key']}",
+                        "file_type": parsed["file_type"],
+                        "extraction_method": parsed.get("extraction_method"),
+                    }
+                )
+
+        for fname, raw in uploaded_payloads:
+            parsed = parse_uploaded_file(raw, fname)
+            parsed_files.append(parsed)
+            uploaded_meta.append(
+                {
+                    "filename": fname,
+                    "size_bytes": len(raw),
+                    "source": "user_upload",
+                    "file_type": parsed["file_type"],
+                    "extraction_method": parsed.get("extraction_method"),
+                }
+            )
+
+        summary_info = _summarize_parsed_files(parsed_files)
+        compute_seconds += time.perf_counter() - t_start
+
+        file_desc = ", ".join(
+            f"{t['filename']} ({t['extraction_method']})"
+            for t in summary_info["parsing_telemetry"]
+        ) or "Parametric metadata baseline"
+        milestones.append(
+            {
+                "stage": "PLAN",
+                "title": "Document & Schedule Ingestion",
+                "detail": f"Parsed {len(parsed_files)} file(s): {file_desc} — {summary_info['total_tasks_parsed']} tasks, {summary_info['total_pdf_pages_parsed']} spec/drawing pages.",
+                "data": {
+                    "files_count": len(parsed_files),
+                    "tasks_parsed": summary_info["total_tasks_parsed"],
+                    "pages_parsed": summary_info["total_pdf_pages_parsed"],
+                    "telemetry": summary_info["parsing_telemetry"],
+                },
+                "elapsed_seconds": round(compute_seconds, 3),
+            }
+        )
+        proj.uploaded_files_json = json.dumps(uploaded_meta)
+        proj.parsed_inputs_json = json.dumps(parsed_files)
+        proj.pipeline_stage = "PLAN"
+        proj.pipeline_progress = 25
+        proj.pipeline_message = PIPELINE_STAGES[0][2]
+        proj.pipeline_milestones_json = json.dumps(milestones)
+        db.commit()
+        if pacing > 0:
+            time.sleep(pacing)
+
+        # -------- STAGE 2: GENERATE (SharePoint Historical Benchmark Matching) --------
+        t_start = time.perf_counter()
+        provider = get_sharepoint_provider()
+        matched_benchmarks = provider.match_benchmarks(
+            project_type=proj.project_type,
+            gfa_sqm=proj.gfa_sqm,
+            target_duration_months=proj.target_duration_months,
+            top_k=3,
+        )
+        compute_seconds += time.perf_counter() - t_start
+
+        top_desc = ", ".join(
+            f"{b.get('project_code')} ({b.get('similarity_pct')}%)"
+            for b in matched_benchmarks
+        )
+        milestones.append(
+            {
+                "stage": "GENERATE",
+                "title": "SharePoint Benchmark Calibration",
+                "detail": f"Matched top-3 historical Shimizu projects ({provider.source}): {top_desc}.",
+                "data": {
+                    "provider": provider.source,
+                    "top_benchmarks": [
+                        {
+                            "project_code": b.get("project_code"),
+                            "name": b.get("name"),
+                            "similarity_pct": b.get("similarity_pct"),
+                        }
+                        for b in matched_benchmarks
+                    ],
+                    "weights": SIMILARITY_WEIGHTS,
+                },
+                "elapsed_seconds": round(compute_seconds, 3),
+            }
+        )
+        proj.matched_benchmarks_json = json.dumps(matched_benchmarks)
+        proj.pipeline_stage = "GENERATE"
+        proj.pipeline_progress = 55
+        proj.pipeline_message = PIPELINE_STAGES[1][2]
+        proj.pipeline_milestones_json = json.dumps(milestones)
+        db.commit()
+        if pacing > 0:
+            time.sleep(pacing)
+
+        # -------- STAGE 3: REVIEW (Parametric Estimation Modeling) --------
+        t_start = time.perf_counter()
+        assumptions = AssumptionsModel(**json.loads(proj.assumptions_json or "{}"))
+        estimation = generate_project_estimation(
+            title=proj.title,
+            client_name=proj.client_name,
+            project_type=proj.project_type,
+            gfa_sqm=proj.gfa_sqm,
+            target_duration_months=proj.target_duration_months,
+            matched_benchmarks=matched_benchmarks,
+            parsed_files=parsed_files,
+            assumptions=assumptions,
+        )
+        compute_seconds += time.perf_counter() - t_start
+
+        tc_qty = estimation["equipment_module"]["items"][0]["quantity"]
+        peak_w = estimation["manpower_module"]["peak_workers"]
+        cost_m = estimation["cost_module"]["total_cost_millions"]
+        eff_m = estimation["effective_duration_months"]
+
+        milestones.append(
+            {
+                "stage": "REVIEW",
+                "title": "Schedule, Plant, Manpower & Cost Modeling",
+                "detail": f"Computed {eff_m}-month S-Curve, {tc_qty}x Tower Cranes, {peak_w} peak workers, and ${cost_m:.1f}M preliminary estimate.",
+                "data": {
+                    "effective_duration_months": eff_m,
+                    "peak_workers": peak_w,
+                    "tower_cranes": tc_qty,
+                    "total_cost_millions": cost_m,
+                },
+                "elapsed_seconds": round(compute_seconds, 3),
+            }
+        )
+        proj.estimation_json = json.dumps(estimation)
+        proj.pipeline_stage = "REVIEW"
+        proj.pipeline_progress = 82
+        proj.pipeline_message = PIPELINE_STAGES[2][2]
+        proj.pipeline_milestones_json = json.dumps(milestones)
+        db.commit()
+        if pacing > 0:
+            time.sleep(pacing)
+
+        # -------- STAGE 4: LAUNCH (Seed WBS Tasks & Initialize Dashboard/AI) --------
+        t_start = time.perf_counter()
+        seeded_tasks, sched_source = seed_tasks_from_parsed(parsed_files, estimation)
+        db.query(ProjectTask).filter(ProjectTask.project_id == proj.id).delete()
+        for row in seeded_tasks:
+            db.add(
+                ProjectTask(
+                    project_id=proj.id,
+                    version=1,
+                    sort_order=int(row["sort_order"]),
+                    wbs_code=str(row["wbs_code"]),
+                    task_name=str(row["task_name"]),
+                    work_package=str(row["work_package"]),
+                    start_week=int(row["start_week"]),
+                    duration_weeks=float(row["duration_weeks"]),
+                    weight_pct=float(row["weight_pct"]),
+                    percent_complete=float(row["percent_complete"]),
+                    updated_by_id=proj.created_by_id,
+                )
+            )
+        proj.parsed_tasks_json = json.dumps(seeded_tasks)
+        proj.task_version = 1
+        proj.schedule_source = sched_source
+
+        # Refresh welcome message with matched top benchmark
+        top_bench = matched_benchmarks[0] if matched_benchmarks else {}
+        existing_welcome = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.project_id == proj.id, ChatMessage.sender == "assistant")
+            .order_by(ChatMessage.id.asc())
+            .first()
+        )
+        if existing_welcome:
+            existing_welcome.content = (
+                f"Welcome! I have indexed **{proj.title}** (`{proj.gfa_sqm:,.0f} m²`, `{eff_m} months`) "
+                f"against Shimizu's Historical SharePoint Data Bank (top match: **{top_bench.get('project_code', 'SHZ-JKT-2023-01')} — "
+                f"{top_bench.get('name', 'Sudirman Grade-A Tower')}**, `{top_bench.get('similarity_pct', 96)}%` similarity).\n\n"
+                f"Ask me to justify equipment quantities, simulate schedule compression, or draft executive risk notes."
+            )
+
+        compute_seconds += time.perf_counter() - t_start
+        ai_seconds = round(compute_seconds, 3)
+
+        milestones.append(
+            {
+                "stage": "LAUNCH",
+                "title": "Dashboard & AI Genie Ready",
+                "detail": f"Seeded {len(seeded_tasks)} editable WBS tasks ({sched_source}) and initialized PLANIE Genie in {ai_seconds:.2f}s (SLA < {settings.PIPELINE_SLA_SECONDS}s).",
+                "data": {
+                    "tasks_seeded": len(seeded_tasks),
+                    "schedule_source": sched_source,
+                    "ai_generation_seconds": ai_seconds,
+                },
+                "elapsed_seconds": ai_seconds,
+            }
+        )
+        proj.ai_generation_seconds = ai_seconds
+        proj.pipeline_stage = "LAUNCH"
+        proj.pipeline_progress = 100
+        proj.pipeline_message = PIPELINE_STAGES[3][2]
+        proj.pipeline_milestones_json = json.dumps(milestones)
+        db.commit()
+
+    except Exception as exc:
+        logger.exception("estimation_pipeline_failed", extra={"project_id": project_id, "error_class": type(exc).__name__})
+        db.rollback()
+        proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+        if proj:
+            proj.pipeline_stage = "FAILED"
+            proj.pipeline_message = f"Pipeline failed: {type(exc).__name__}"
+            db.commit()
+    finally:
+        db.close()
+
+
+def build_dashboard_response(
+    proj: ProjectRun,
+    current_user: User,
+    requested_mode: ViewModeType | None = None,
+    as_of_month: int | None = None,
+) -> ProjectDashboardResponse:
+    if not proj.estimation_json or proj.estimation_json.strip() in ("", "{}"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Estimation still processing. Please wait for the pipeline to reach LAUNCH.",
+        )
+
+    role: RoleType = current_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES.get(role, ["construction"])
+
+    if requested_mode is not None:
+        if requested_mode not in allowed_modes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role '{role}' is not authorized to view '{requested_mode}' mode.",
+            )
+        active_mode = requested_mode
+    else:
+        saved_mode: ViewModeType = proj.selected_mode  # type: ignore[assignment]
+        active_mode = saved_mode if saved_mode in allowed_modes else ROLE_DEFAULT_MODE[role]
+
+    base_estimation = json.loads(proj.estimation_json)
+    snapshot = evaluate_estimation_snapshot(
+        base_estimation,
+        as_of_month=as_of_month,
+        gfa_sqm=proj.gfa_sqm,
+    )
+
+    uploaded_files = json.loads(proj.uploaded_files_json)
+    parsed_inputs = json.loads(proj.parsed_inputs_json)
+    assumptions = AssumptionsModel(**json.loads(proj.assumptions_json))
+    matched_benchmarks = json.loads(proj.matched_benchmarks_json)
+    sp_meta = get_sharepoint_provider().get_repository_metadata()
+
+    cost_restricted = (role == "cm") or (active_mode == "construction")
+    kpis = dict(snapshot["kpis"])
+    cost_module = snapshot["cost_module"]
+    procurement_module = snapshot["procurement_module"]
+    construction_ops_module = snapshot["construction_ops_module"]
+
+    if cost_restricted:
+        cost_module = None
+        procurement_module = None
+        kpis["preliminary_cost_millions"] = None
+        kpis["preliminary_cost_usd"] = None
+        kpis["confidence_band_pct"] = None
+        kpis["unit_cost_usd_per_sqm"] = None
+        sanitized_bench: list[dict[str, Any]] = []
+        for b in matched_benchmarks:
+            cb = dict(b)
+            cb.pop("unit_cost_usd_per_sqm", None)
+            cb.pop("cost_distribution_pct", None)
+            sanitized_bench.append(cb)
+        matched_benchmarks = sanitized_bench
+
+    latest_review_resp: ReviewRecordResponse | None = None
+    if proj.reviews:
+        latest_rev = sorted(proj.reviews, key=lambda r: _normalize_utc(r.signed_at), reverse=True)[0]
+        latest_review_resp = ReviewRecordResponse(
+            id=latest_rev.id,
+            reviewer_name=latest_rev.reviewer_name,
+            checklist=ReviewChecklistModel(**json.loads(latest_rev.checklist_json)),
+            notes=latest_rev.notes,
+            approved=latest_rev.approved,
+            signed_at=latest_rev.signed_at,
+        )
+
+    audit_items = [
+        {
+            "id": a.id,
+            "user_name": a.user_name,
+            "action": a.action,
+            "details": json.loads(a.details_json),
+            "created_at": a.created_at.isoformat(),
+        }
+        for a in sorted(proj.audit_logs, key=lambda item: _normalize_utc(item.created_at), reverse=True)[:12]
+    ]
+
+    return ProjectDashboardResponse(
+        id=proj.id,
+        title=proj.title,
+        client_name=proj.client_name,
+        project_type=proj.project_type,
+        project_type_label=base_estimation.get("project_type_label", proj.project_type),
+        gfa_sqm=proj.gfa_sqm,
+        target_duration_months=proj.target_duration_months,
+        effective_duration_months=int(base_estimation["effective_duration_months"]),
+        active_mode=active_mode,
+        allowed_modes=allowed_modes,
+        review_status=proj.review_status,  # type: ignore[arg-type]
+        latest_review=latest_review_resp,
+        can_edit_assumptions=(role == "pm"),
+        can_approve_review=(role == "pm"),
+        can_publish_final_deck=(role == "pm" and proj.review_status == "approved"),
+        cost_restricted=cost_restricted,
+        as_of_month=int(snapshot["as_of_month"]),
+        available_months=base_estimation["available_months"],
+        uploaded_files=uploaded_files,
+        parsed_highlights=_summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else []),
+        assumptions=assumptions,
+        matched_benchmarks=matched_benchmarks,
+        sharepoint_source=sp_meta,
+        ai_generation_seconds=proj.ai_generation_seconds,
+        human_review_seconds=proj.human_review_seconds,
+        schedule_source=proj.schedule_source,
+        task_version=proj.task_version,
+        kpis=kpis,
+        schedule_module=snapshot["schedule_module"],
+        equipment_module=snapshot["equipment_module"],
+        manpower_module=snapshot["manpower_module"],
+        cost_module=cost_module,
+        procurement_module=procurement_module,
+        construction_ops_module=construction_ops_module,
+        audit_trail=audit_items,
+    )
+
+
+@router.get("", response_model=list[ProjectSummaryItem])
+def list_projects(
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ProjectSummaryItem]:
+    role: RoleType = current_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES[role]
+    rows = db.query(ProjectRun).order_by(ProjectRun.created_at.desc()).limit(20).all()
+    results: list[ProjectSummaryItem] = []
+    for r in rows:
+        mode_val: ViewModeType = (
+            r.selected_mode if r.selected_mode in allowed_modes else ROLE_DEFAULT_MODE[role]  # type: ignore[assignment]
+        )
+        results.append(
+            ProjectSummaryItem(
+                id=r.id,
+                title=r.title,
+                client_name=r.client_name,
+                project_type=r.project_type,
+                gfa_sqm=r.gfa_sqm,
+                target_duration_months=r.target_duration_months,
+                selected_mode=mode_val,
+                review_status=r.review_status,  # type: ignore[arg-type]
+                created_at=r.created_at,
+            )
+        )
+    return results
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_project_estimation(
+    background_tasks: BackgroundTasks,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    title: Annotated[str, Form()] = "Commercial Tower Development",
+    client_name: Annotated[str, Form()] = "Client Executive Board",
+    project_type: Annotated[str, Form()] = "high_rise_commercial",
+    gfa_sqm: Annotated[float, Form()] = 62000.0,
+    target_duration_months: Annotated[int, Form()] = 24,
+    selected_mode: Annotated[str | None, Form()] = None,
+    use_sample: Annotated[bool, Form()] = False,
+    sample_preset: Annotated[str | None, Form()] = None,
+    sync_pipeline: Annotated[bool, Form()] = False,
+    files: Annotated[list[UploadFile] | None, File()] = None,
+) -> dict[str, Any]:
+    resolved_preset = (sample_preset or "commercial_tower").strip().lower()
+    if use_sample or sample_preset is not None:
+        try:
+            preset_meta, _ = get_sample_preset_payloads(resolved_preset)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if title == "Commercial Tower Development":
+            title = preset_meta["title"]
+        if client_name == "Client Executive Board":
+            client_name = preset_meta["client_name"]
+        if project_type == "high_rise_commercial":
+            project_type = preset_meta["project_type"]
+        if float(gfa_sqm) == 62000.0:
+            gfa_sqm = float(preset_meta["gfa_sqm"])
+        if int(target_duration_months) == 24:
+            target_duration_months = int(preset_meta["target_duration_months"])
+
+    role: RoleType = current_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES[role]
+    if selected_mode:
+        if selected_mode not in allowed_modes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role '{role}' cannot initialize project in '{selected_mode}' mode.",
+            )
+        mode_to_save = selected_mode
+    else:
+        mode_to_save = ROLE_DEFAULT_MODE[role]
+
+    staged_uploads: list[tuple[str, bytes]] = []
+    files_accepted: list[dict[str, Any]] = []
+
+    if files:
+        non_empty = [uf for uf in files if uf.filename]
+        if len(non_empty) > settings.MAX_UPLOAD_FILES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Too many files uploaded (max {settings.MAX_UPLOAD_FILES}).",
+            )
+        for uf in non_empty:
+            raw = await uf.read()
+            if not raw:
+                continue
+            validate_upload(uf.filename or "upload", raw)
+            staged_uploads.append((uf.filename or "upload", raw))
+            files_accepted.append({"filename": uf.filename, "size_bytes": len(raw)})
+
+    project_id = str(uuid.uuid4())
+    assumptions = AssumptionsModel()
+    proj = ProjectRun(
+        id=project_id,
+        title=title.strip(),
+        client_name=client_name.strip(),
+        project_type=project_type,
+        gfa_sqm=gfa_sqm,
+        target_duration_months=target_duration_months,
+        selected_mode=mode_to_save,
+        pipeline_stage="PLAN",
+        pipeline_progress=5,
+        pipeline_message=PIPELINE_STAGES[0][2],
+        pipeline_milestones_json="[]",
+        uploaded_files_json=json.dumps(files_accepted),
+        parsed_inputs_json="[]",
+        parsed_tasks_json="[]",
+        assumptions_json=assumptions.model_dump_json(),
+        estimation_json="{}",
+        matched_benchmarks_json="[]",
+        review_status="draft",
+        created_by_id=current_user.id,
+    )
+    db.add(proj)
+
+    welcome_msg = (
+        f"Initializing **{title}** (`{gfa_sqm:,.0f} m²`, `{target_duration_months} months`). "
+        f"Ask me to justify equipment quantities, simulate schedule compression, or draft executive risk notes."
+    )
+    db.add(
+        ChatMessage(
+            project_id=project_id,
+            sender="assistant",
+            content=welcome_msg,
+            provider_used="rule_engine",
+        )
+    )
+    _record_audit(
+        db,
+        project_id,
+        current_user,
+        "PROJECT_CREATED",
+        {
+            "title": title,
+            "gfa_sqm": gfa_sqm,
+            "target_duration_months": target_duration_months,
+            "files_staged": [f["filename"] for f in files_accepted],
+            "use_sample": use_sample,
+        },
+    )
+    db.commit()
+
+    bind = db.get_bind()
+    if sync_pipeline:
+        run_estimation_pipeline(
+            bind=bind,
+            project_id=project_id,
+            uploaded_payloads=staged_uploads,
+            use_sample=use_sample,
+            pacing=0.0,
+            sample_preset=resolved_preset,
+        )
+        db.expire_all()
+        proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first() or proj
+    else:
+        background_tasks.add_task(
+            run_estimation_pipeline,
+            bind,
+            project_id,
+            staged_uploads,
+            use_sample,
+            float(settings.PIPELINE_STAGE_PACING_SECONDS),
+            resolved_preset,
+        )
+
+    parsed_summary = _summarize_parsed_files(json.loads(proj.parsed_inputs_json or "[]"))
+
+    return {
+        "id": project_id,
+        "title": proj.title,
+        "pipeline_stage": proj.pipeline_stage,
+        "pipeline_progress": proj.pipeline_progress,
+        "pipeline_message": proj.pipeline_message,
+        "files_accepted": files_accepted,
+        "parsing_telemetry": parsed_summary["parsing_telemetry"] if sync_pipeline else [],
+    }
+
+
+@router.get("/{project_id}/status", response_model=PipelineStatusResponse)
+def get_pipeline_status(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PipelineStatusResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    stage_order = ["PLAN", "GENERATE", "REVIEW", "LAUNCH"]
+    idx = stage_order.index(proj.pipeline_stage) + 1 if proj.pipeline_stage in stage_order else 1
+
+    raw_milestones = json.loads(proj.pipeline_milestones_json or "[]")
+    milestones = [PipelineMilestone(**m) for m in raw_milestones]
+    parsed_inputs = json.loads(proj.parsed_inputs_json or "[]")
+    summary_info = _summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else [])
+
+    sla_s = int(settings.PIPELINE_SLA_SECONDS)
+    sla_met = (proj.ai_generation_seconds < sla_s) if proj.ai_generation_seconds is not None else None
+
+    return PipelineStatusResponse(
+        id=proj.id,
+        title=proj.title,
+        stage=proj.pipeline_stage,  # type: ignore[arg-type]
+        stage_index=idx,
+        progress_pct=proj.pipeline_progress,
+        status_message=proj.pipeline_message,
+        steps_completed=[m.title for m in milestones],
+        is_ready=(proj.pipeline_stage == "LAUNCH"),
+        milestones=milestones,
+        ai_generation_seconds=proj.ai_generation_seconds,
+        sla_seconds=sla_s,
+        sla_met=sla_met,
+        parsing_telemetry=summary_info["parsing_telemetry"],
+    )
+
+
+@router.get("/{project_id}", response_model=ProjectDashboardResponse)
+def get_project_dashboard(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+    as_of_month: Annotated[int | None, Query(ge=1, le=120)] = None,
+) -> ProjectDashboardResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    if current_user.role == "pm" and proj.dashboard_first_opened_at is None and proj.pipeline_stage == "LAUNCH":
+        proj.dashboard_first_opened_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(proj)
+
+    return build_dashboard_response(proj, current_user, requested_mode=mode, as_of_month=as_of_month)
+
+
+@router.get("/{project_id}/tasks", response_model=ProjectTasksResponse)
+def get_project_tasks(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ProjectTasksResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    task_dicts = _load_latest_task_dicts(db, proj)
+    est = json.loads(proj.estimation_json or "{}")
+    start_date = str(est.get("project_start_date") or "2026-06-01")
+    return ProjectTasksResponse(
+        project_id=proj.id,
+        version=proj.task_version,
+        schedule_source=proj.schedule_source,
+        project_start_date=start_date,
+        tasks=[ProjectTaskResponse(**t) for t in task_dicts],
+    )
+
+
+@router.patch("/{project_id}/tasks", response_model=ProjectDashboardResponse)
+def update_project_tasks(
+    project_id: str,
+    payload: UpdateProjectTasksRequest,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+    as_of_month: Annotated[int | None, Query(ge=1, le=120)] = None,
+) -> ProjectDashboardResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    next_version = (proj.task_version or 0) + 1
+    total_w = sum(t.weight_pct for t in payload.tasks) or 1.0
+
+    normalized_rows: list[dict[str, Any]] = []
+    for idx, t in enumerate(payload.tasks, start=1):
+        norm_w = round((t.weight_pct / total_w) * 100.0, 2)
+        normalized_rows.append(
+            {
+                "sort_order": idx,
+                "wbs_code": t.wbs_code.strip(),
+                "task_name": t.task_name.strip(),
+                "work_package": t.work_package,
+                "start_week": t.start_week,
+                "duration_weeks": t.duration_weeks,
+                "weight_pct": norm_w,
+                "percent_complete": t.percent_complete,
+            }
+        )
+    if normalized_rows:
+        diff = round(100.0 - sum(r["weight_pct"] for r in normalized_rows), 2)
+        normalized_rows[-1]["weight_pct"] = round(max(0.0, normalized_rows[-1]["weight_pct"] + diff), 2)
+
+    for row in normalized_rows:
+        db.add(
+            ProjectTask(
+                project_id=proj.id,
+                version=next_version,
+                sort_order=row["sort_order"],
+                wbs_code=row["wbs_code"],
+                task_name=row["task_name"],
+                work_package=row["work_package"],
+                start_week=row["start_week"],
+                duration_weeks=row["duration_weeks"],
+                weight_pct=row["weight_pct"],
+                percent_complete=row["percent_complete"],
+                updated_by_id=pm_user.id,
+            )
+        )
+
+    matched_benchmarks = json.loads(proj.matched_benchmarks_json)
+    parsed_files = json.loads(proj.parsed_inputs_json)
+    assumptions = AssumptionsModel(**json.loads(proj.assumptions_json))
+
+    new_estimation = generate_project_estimation(
+        title=proj.title,
+        client_name=proj.client_name,
+        project_type=proj.project_type,
+        gfa_sqm=proj.gfa_sqm,
+        target_duration_months=proj.target_duration_months,
+        matched_benchmarks=matched_benchmarks,
+        parsed_files=parsed_files,
+        assumptions=assumptions,
+        schedule_tasks=normalized_rows,
+    )
+
+    was_approved = proj.review_status == "approved"
+    proj.task_version = next_version
+    proj.schedule_source = "task_editor"
+    proj.parsed_tasks_json = json.dumps(normalized_rows)
+    proj.estimation_json = json.dumps(new_estimation)
+    if was_approved:
+        proj.review_status = "draft"
+
+    _record_audit(
+        db,
+        proj.id,
+        pm_user,
+        "TASKS_UPDATED",
+        {
+            "version": next_version,
+            "task_count": len(normalized_rows),
+            "reset_review_to_draft": was_approved,
+        },
+    )
+    db.commit()
+    db.refresh(proj)
+    return build_dashboard_response(proj, pm_user, requested_mode=mode, as_of_month=as_of_month)
+
+
+@router.patch("/{project_id}/assumptions", response_model=ProjectDashboardResponse)
+def update_project_assumptions(
+    project_id: str,
+    payload: AssumptionsModel,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+    as_of_month: Annotated[int | None, Query(ge=1, le=120)] = None,
+) -> ProjectDashboardResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    matched_benchmarks = json.loads(proj.matched_benchmarks_json)
+    parsed_files = json.loads(proj.parsed_inputs_json)
+    sched_tasks = _load_latest_task_dicts(db, proj) if proj.schedule_source == "task_editor" else None
+
+    new_estimation = generate_project_estimation(
+        title=proj.title,
+        client_name=proj.client_name,
+        project_type=proj.project_type,
+        gfa_sqm=proj.gfa_sqm,
+        target_duration_months=proj.target_duration_months,
+        matched_benchmarks=matched_benchmarks,
+        parsed_files=parsed_files,
+        assumptions=payload,
+        schedule_tasks=sched_tasks,
+    )
+    was_approved = proj.review_status == "approved"
+    proj.assumptions_json = payload.model_dump_json()
+    proj.estimation_json = json.dumps(new_estimation)
+    if was_approved:
+        proj.review_status = "draft"
+
+    _record_audit(
+        db,
+        proj.id,
+        pm_user,
+        "ASSUMPTIONS_UPDATED",
+        {
+            "assumptions": payload.model_dump(),
+            "reset_review_to_draft": was_approved,
+        },
+    )
+    db.commit()
+    db.refresh(proj)
+    return build_dashboard_response(proj, pm_user, requested_mode=mode, as_of_month=as_of_month)
+
+
+@router.post("/{project_id}/review", response_model=ProjectDashboardResponse)
+def submit_human_review_signoff(
+    project_id: str,
+    payload: ReviewSignOffRequest,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ProjectDashboardResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    if payload.approved:
+        chk = payload.checklist
+        if not (
+            chk.substructure_duration_verified
+            and chk.equipment_quantities_confirmed
+            and chk.manpower_histogram_checked
+            and chk.cost_contingency_reviewed
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="All 4 mandatory engineering checklist items must be verified before approving for publication.",
+            )
+
+        if proj.dashboard_first_opened_at is not None:
+            opened_utc = _normalize_utc(proj.dashboard_first_opened_at)
+            elapsed_s = max(0.0, (datetime.now(timezone.utc) - opened_utc).total_seconds())
+            proj.human_review_seconds = round(elapsed_s, 2)
+        else:
+            proj.human_review_seconds = 0.0
+
+    record = ReviewRecord(
+        project_id=proj.id,
+        reviewer_id=pm_user.id,
+        reviewer_name=payload.reviewer_name.strip(),
+        checklist_json=payload.checklist.model_dump_json(),
+        notes=payload.notes.strip(),
+        approved=payload.approved,
+    )
+    db.add(record)
+    proj.review_status = "approved" if payload.approved else "draft"
+
+    _record_audit(
+        db,
+        proj.id,
+        pm_user,
+        "REVIEW_APPROVED" if payload.approved else "REVIEW_RETURNED_TO_DRAFT",
+        {
+            "reviewer_name": payload.reviewer_name.strip(),
+            "notes": payload.notes.strip(),
+            "human_review_seconds": proj.human_review_seconds,
+        },
+    )
+    db.commit()
+    db.refresh(proj)
+    return build_dashboard_response(proj, pm_user)
+
+
+@router.post("/{project_id}/pilot-feedback", response_model=PilotFeedbackResponse, status_code=status.HTTP_201_CREATED)
+def submit_pilot_feedback(
+    project_id: str,
+    payload: PilotFeedbackCreate,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PilotFeedbackResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    if proj.review_status != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mandatory PM Human Review Sign-Off must be approved before submitting pilot evaluation feedback.",
+        )
+
+    ai_s = float(proj.ai_generation_seconds or 1.0)
+    review_min = (
+        float(payload.human_review_minutes)
+        if payload.human_review_minutes is not None
+        else round(max(1.0, float(proj.human_review_seconds or 60.0) / 60.0), 2)
+    )
+
+    fb = PilotFeedback(
+        project_id=proj.id,
+        user_id=current_user.id,
+        reviewer_name=payload.reviewer_name.strip(),
+        reviewer_role=payload.reviewer_role,
+        ai_run_seconds=ai_s,
+        human_review_minutes=review_min,
+        baseline_manual_hours=float(payload.baseline_manual_hours),
+        accuracy_score_1_to_5=int(payload.accuracy_score_1_to_5),
+        usability_score_1_to_5=int(payload.usability_score_1_to_5),
+        estimated_cost_variance_pct=payload.estimated_cost_variance_pct,
+        comments=payload.comments.strip(),
+    )
+    db.add(fb)
+    _record_audit(
+        db,
+        proj.id,
+        current_user,
+        "PILOT_FEEDBACK_SUBMITTED",
+        {
+            "reviewer_name": fb.reviewer_name,
+            "reviewer_role": fb.reviewer_role,
+            "accuracy_score_1_to_5": fb.accuracy_score_1_to_5,
+            "usability_score_1_to_5": fb.usability_score_1_to_5,
+        },
+    )
+    db.commit()
+    db.refresh(fb)
+    return PilotFeedbackResponse(
+        id=fb.id,
+        project_id=fb.project_id,
+        reviewer_name=fb.reviewer_name,
+        reviewer_role=fb.reviewer_role,  # type: ignore[arg-type]
+        ai_run_seconds=fb.ai_run_seconds,
+        human_review_minutes=fb.human_review_minutes,
+        baseline_manual_hours=fb.baseline_manual_hours,
+        accuracy_score_1_to_5=fb.accuracy_score_1_to_5,
+        usability_score_1_to_5=fb.usability_score_1_to_5,
+        estimated_cost_variance_pct=fb.estimated_cost_variance_pct,
+        comments=fb.comments,
+        created_at=fb.created_at,
+    )
+
+
+@router.post("/{project_id}/export-pptx")
+def export_project_powerpoint(
+    project_id: str,
+    payload: ExportPptxRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    if not payload.draft_preview:
+        if current_user.role != "pm":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Project Managers can publish finalized client presentations.",
+            )
+        if proj.review_status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Mandatory Human Review Sign-Off must be completed before exporting the finalized deck. Export a Draft Preview instead.",
+            )
+
+    role: RoleType = current_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES[role]
+    export_mode = payload.active_mode if payload.active_mode in allowed_modes else ROLE_DEFAULT_MODE[role]
+
+    dash = build_dashboard_response(
+        proj,
+        current_user,
+        requested_mode=export_mode,
+        as_of_month=payload.as_of_month,
+    )
+    wbs_tasks = _load_latest_task_dicts(db, proj) if payload.include_wbs else None
+    pptx_bytes = build_project_pptx(
+        dash.model_dump(),
+        force_draft_watermark=payload.draft_preview or (proj.review_status != "approved"),
+        wbs_tasks=wbs_tasks,
+    )
+
+    _record_audit(
+        db,
+        proj.id,
+        current_user,
+        "PPTX_EXPORTED",
+        {
+            "draft_preview": payload.draft_preview or (proj.review_status != "approved"),
+            "mode": export_mode,
+            "bytes": len(pptx_bytes),
+        },
+    )
+    db.commit()
+
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", proj.title).strip("_") or "PLANIE_Deck"
+    suffix = "DRAFT_PREVIEW" if (payload.draft_preview or proj.review_status != "approved") else "APPROVED_FINAL"
+    filename = f"PLANIE_{slug}_{suffix}.pptx"
+
+    return Response(
+        content=pptx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
+@router.get("/{project_id}/export/mspdi-xml")
+def export_project_mspdi_xml(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> Response:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    dash = build_dashboard_response(proj, current_user, requested_mode=mode)
+    task_dicts = _load_latest_task_dicts(db, proj)
+    est = json.loads(proj.estimation_json or "{}")
+    start_date = str(est.get("project_start_date") or "2026-06-01")
+
+    xml_bytes = export_mspdi_xml(dash.model_dump(), task_dicts, project_start_date=start_date)
+    _record_audit(
+        db,
+        proj.id,
+        current_user,
+        "SCHEDULE_EXPORTED",
+        {"format": "mspdi_xml", "mode": dash.active_mode, "task_count": len(task_dicts)},
+    )
+    db.commit()
+
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", proj.title).strip("_") or "PLANIE_Schedule"
+    filename = f"PLANIE_{slug}_WBS.xml"
+    return Response(
+        content=xml_bytes,
+        media_type="application/xml",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
+@router.get("/{project_id}/export/excel")
+def export_project_excel(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+    as_of_month: Annotated[int | None, Query(ge=1, le=120)] = None,
+) -> Response:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+
+    dash = build_dashboard_response(
+        proj,
+        current_user,
+        requested_mode=mode,
+        as_of_month=as_of_month,
+    )
+    task_dicts = _load_latest_task_dicts(db, proj)
+    est = json.loads(proj.estimation_json or "{}")
+    start_date = str(est.get("project_start_date") or "2026-06-01")
+
+    xlsx_bytes = export_schedule_excel(dash.model_dump(), task_dicts, project_start_date=start_date)
+    _record_audit(
+        db,
+        proj.id,
+        current_user,
+        "SCHEDULE_EXPORTED",
+        {
+            "format": "excel",
+            "mode": dash.active_mode,
+            "cost_restricted": dash.cost_restricted,
+            "task_count": len(task_dicts),
+        },
+    )
+    db.commit()
+
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", proj.title).strip("_") or "PLANIE_Schedule"
+    filename = f"PLANIE_{slug}_{dash.active_mode.upper()}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )

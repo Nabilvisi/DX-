@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import AliasChoices, Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger("planie.config")
+
+BACKEND_DIR = Path(__file__).resolve().parent
+PLANIE_ROOT = BACKEND_DIR.parent
+SAMPLE_DATA_DIR = PLANIE_ROOT / "sample_data"
+DATA_DIR = BACKEND_DIR / "data"
+UPLOADS_DIR = BACKEND_DIR / "uploads"
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+DEFAULT_JWT_SECRET = "shimizu-dxpedition-planie-2026-secret-key"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(PLANIE_ROOT / ".env", BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    APP_NAME: str = "PLANIE — One-Click AI-Powered Technical Estimation Platform"
+    APP_VERSION: str = "2.0.0"
+    APP_ENV: str = "development"
+
+    JWT_SECRET: str = Field(
+        default=DEFAULT_JWT_SECRET,
+        validation_alias=AliasChoices("JWT_SECRET", "PLANIE_JWT_SECRET"),
+    )
+    JWT_ALGORITHM: str = "HS256"
+    JWT_EXPIRE_HOURS: int = 24
+
+    DATABASE_URL: str = Field(
+        default=f"sqlite:///{(BACKEND_DIR / 'planie.db').as_posix()}",
+        validation_alias=AliasChoices("DATABASE_URL", "PLANIE_DB_URL"),
+    )
+    DB_AUTO_CREATE: bool = True
+
+    HISTORICAL_JSON_PATH: Path = Field(
+        default=DATA_DIR / "historical_projects.json",
+        validation_alias=AliasChoices("HISTORICAL_JSON_PATH", "PLANIE_HISTORICAL_JSON"),
+    )
+
+    # AI / LLM Configuration
+    LLM_PROVIDER: Literal["auto", "azure_openai", "local_llm", "gemini", "openai", "rule_engine"] = "auto"
+    AZURE_OPENAI_ENDPOINT: str | None = None
+    AZURE_OPENAI_API_KEY: str | None = None
+    AZURE_OPENAI_DEPLOYMENT: str | None = None
+    AZURE_OPENAI_API_VERSION: str = "2024-10-21"
+    GEMINI_API_KEY: str | None = None
+    GEMINI_MODEL: str = Field(
+        default="gemini-4-hydrogen",
+        validation_alias=AliasChoices("GEMINI_MODEL", "PLANIE_GEMINI_MODEL"),
+    )
+    OPENAI_API_KEY: str | None = None
+    OPENAI_MODEL: str = Field(
+        default="gpt-4o-mini",
+        validation_alias=AliasChoices("OPENAI_MODEL", "PLANIE_OPENAI_MODEL"),
+    )
+    LOCAL_LLM_BASE_URL: str = ""
+    LOCAL_LLM_MODEL: str = "phi-4-mini"
+    LOCAL_LLM_API_KEY: str = "local"
+    LLM_TIMEOUT_SECONDS: float = 30.0
+
+    # Microsoft Graph / SharePoint Configuration
+    SHAREPOINT_TENANT_ID: str | None = None
+    SHAREPOINT_CLIENT_ID: str | None = None
+    SHAREPOINT_CLIENT_SECRET: str | None = None
+    SHAREPOINT_SITE_ID: str | None = None
+    SHAREPOINT_LIST_ID: str | None = None
+    SHAREPOINT_CACHE_TTL_SECONDS: int = 300
+    SHAREPOINT_RETRY_BASE_SECONDS: float = 0.5
+    SHAREPOINT_MAX_RETRIES: int = 4
+    LOCAL_BENCHMARK_XLSX_PATH: str = ""
+
+    # OCR & Document Vision Extraction
+    OCR_MAX_PAGES: int = 10
+    OCR_TEXT_DENSITY_THRESHOLD: int = 40
+    TESSERACT_CMD: str | None = None
+
+    # Authentication & Microsoft Entra ID (OIDC / SSO)
+    AUTH_MODE: Literal["local", "entra", "hybrid"] = "hybrid"
+    AUTO_LOCAL_SESSION: bool = True
+    ENTRA_TENANT_ID: str | None = None
+    ENTRA_CLIENT_ID: str | None = None
+    ENTRA_AUDIENCE: str | None = None
+    ENTRA_API_SCOPE: str | None = None
+    ENTRA_ROLE_MAP_JSON: str = "{}"
+
+    # HTTP Security, CORS & Rate Limiting
+    CORS_ALLOWED_ORIGINS: str = "http://127.0.0.1:5173,http://localhost:5173"
+    MAX_UPLOAD_MB: float = 50.0
+    MAX_UPLOAD_FILES: int = 10
+    RATE_LIMIT_LOGIN_PER_MINUTE: int = 10
+    RATE_LIMIT_CHAT_PER_MINUTE: int = 30
+
+    # Pipeline Execution & SLA
+    PIPELINE_STAGE_PACING_SECONDS: float = 0.5
+    PIPELINE_SLA_SECONDS: int = 300
+
+    @field_validator(
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_DEPLOYMENT",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "SHAREPOINT_TENANT_ID",
+        "SHAREPOINT_CLIENT_ID",
+        "SHAREPOINT_CLIENT_SECRET",
+        "SHAREPOINT_SITE_ID",
+        "SHAREPOINT_LIST_ID",
+        "TESSERACT_CMD",
+        "ENTRA_TENANT_ID",
+        "ENTRA_CLIENT_ID",
+        "ENTRA_AUDIENCE",
+        "ENTRA_API_SCOPE",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, val: Any) -> Any:
+        if isinstance(val, str) and val.strip() == "":
+            return None
+        return val
+
+    @property
+    def azure_openai_configured(self) -> bool:
+        return bool(
+            self.AZURE_OPENAI_ENDPOINT
+            and self.AZURE_OPENAI_API_KEY
+            and self.AZURE_OPENAI_DEPLOYMENT
+        )
+
+    @property
+    def local_llm_configured(self) -> bool:
+        return bool((self.LOCAL_LLM_BASE_URL or "").strip())
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.CORS_ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def sharepoint_configured(self) -> bool:
+        return bool(
+            self.SHAREPOINT_TENANT_ID
+            and self.SHAREPOINT_CLIENT_ID
+            and self.SHAREPOINT_CLIENT_SECRET
+            and self.SHAREPOINT_SITE_ID
+            and self.SHAREPOINT_LIST_ID
+        )
+
+    @property
+    def sharepoint_partially_configured(self) -> bool:
+        vals = [
+            self.SHAREPOINT_TENANT_ID,
+            self.SHAREPOINT_CLIENT_ID,
+            self.SHAREPOINT_CLIENT_SECRET,
+            self.SHAREPOINT_SITE_ID,
+            self.SHAREPOINT_LIST_ID,
+        ]
+        return any(bool(v) for v in vals) and not all(bool(v) for v in vals)
+
+    @property
+    def entra_configured(self) -> bool:
+        return bool(self.ENTRA_TENANT_ID and self.ENTRA_CLIENT_ID)
+
+    @property
+    def effective_auth_mode(self) -> Literal["local", "entra", "hybrid"]:
+        if self.AUTH_MODE == "entra" and not self.entra_configured:
+            logger.warning(
+                "AUTH_MODE=entra requested but ENTRA_TENANT_ID/ENTRA_CLIENT_ID missing; falling back to hybrid mode."
+            )
+            return "hybrid"
+        return self.AUTH_MODE
+
+    @property
+    def jwt_secret_is_default(self) -> bool:
+        return self.JWT_SECRET == DEFAULT_JWT_SECRET
+
+
+settings = Settings()

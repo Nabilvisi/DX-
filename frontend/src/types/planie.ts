@@ -1,0 +1,470 @@
+export type RoleType = "pm" | "cm" | "procurement";
+export type ViewModeType = "pm" | "construction" | "procurement";
+export type WorkPackageTaskType = "Substructure" | "Superstructure" | "Façade" | "Finishing" | "MEP";
+export type PilotRoleType = "pm" | "tender_pm" | "dept_head" | "management" | "ied";
+export type ReadinessStatusType = "LIVE" | "LOCAL_FALLBACK" | "MISSING_CONFIG";
+
+export interface DemoAccountInfo {
+  email: string;
+  password_hint: string;
+  full_name: string;
+  role: RoleType;
+  title_badge: string;
+  department: string;
+  allowed_modes: ViewModeType[];
+  default_mode: ViewModeType;
+  description: string;
+}
+
+export interface AuthConfigResponse {
+  auth_mode: "local" | "entra" | "hybrid";
+  local_login_enabled: boolean;
+  demo_accounts_enabled: boolean;
+  auto_local_session?: boolean;
+  entra_enabled: boolean;
+  entra_tenant_id: string | null;
+  entra_client_id: string | null;
+  entra_api_scope: string | null;
+}
+
+export interface UserInfo {
+  id: number;
+  email: string;
+  full_name: string;
+  role: RoleType;
+  title_badge: string;
+  department: string;
+  allowed_modes: ViewModeType[];
+  default_mode: ViewModeType;
+  auth_provider?: string;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  user: UserInfo;
+}
+
+export interface ProjectSummaryItem {
+  id: string;
+  title: string;
+  client_name: string;
+  project_type: string;
+  gfa_sqm: number;
+  target_duration_months: number;
+  selected_mode: ViewModeType;
+  review_status: "draft" | "approved";
+  created_at: string;
+}
+
+export interface PipelineMilestone {
+  stage: string;
+  title: string;
+  detail: string;
+  data: Record<string, unknown>;
+  elapsed_seconds: number;
+}
+
+export interface ParsingTelemetryItem {
+  filename: string;
+  file_type: string;
+  extraction_method: string;
+  pages_processed: number;
+  ocr_confidence: number | null;
+  detected_entities: Record<string, unknown>;
+  notice: string | null;
+}
+
+export interface PipelineStatusResponse {
+  id: string;
+  title: string;
+  stage: "PLAN" | "GENERATE" | "REVIEW" | "LAUNCH" | "FAILED";
+  stage_index: number;
+  progress_pct: number;
+  status_message: string;
+  steps_completed: string[];
+  is_ready: boolean;
+  milestones: PipelineMilestone[];
+  ai_generation_seconds: number | null;
+  sla_seconds: number;
+  sla_met: boolean | null;
+  parsing_telemetry: ParsingTelemetryItem[];
+}
+
+export interface AssumptionsModel {
+  tower_cranes_override: number | null;
+  duration_buffer_pct: number;
+  cost_contingency_pct: number;
+  manpower_productivity_factor: number;
+}
+
+export interface ReviewChecklistModel {
+  substructure_duration_verified: boolean;
+  equipment_quantities_confirmed: boolean;
+  manpower_histogram_checked: boolean;
+  cost_contingency_reviewed: boolean;
+}
+
+export interface ReviewRecord {
+  id: number;
+  reviewer_name: string;
+  checklist: ReviewChecklistModel;
+  notes: string;
+  approved: boolean;
+  signed_at: string;
+}
+
+export interface SCurvePoint {
+  month_index: number;
+  month: string;
+  month_only: string;
+  full_label: string;
+  planned_pct: number;
+  projected_pct: number;
+  actual_pct: number | null;
+  monthly_planned_pct: number;
+  monthly_projected_pct: number;
+}
+
+export interface WorkPackageItem {
+  name: string;
+  phase: string;
+  completion_pct: number;
+  window_label: string;
+  color: string;
+}
+
+export interface EquipmentItem {
+  code: string;
+  name: string;
+  spec: string;
+  quantity: number;
+  recommended_quantity: number;
+  start_week: number;
+  end_week: number;
+  utilization_pct: number;
+  color: string;
+}
+
+export interface ManpowerMonthPoint {
+  month_index: number;
+  month: string;
+  month_only: string;
+  csa_team: number;
+  mep_team: number;
+  total: number;
+  formwork: number;
+  rebar: number;
+  concrete: number;
+  mep: number;
+  steel: number;
+}
+
+export interface CostCategoryItem {
+  key: string;
+  name: string;
+  share_pct: number;
+  amount_usd: number;
+  amount_millions: number;
+  color: string;
+}
+
+export interface CashFlowMonthPoint {
+  month_index: number;
+  month: string;
+  full_label: string;
+  monthly_outflow_millions: number;
+  cumulative_cash_millions: number;
+  progress_claim_millions: number;
+  cumulative_claim_millions: number;
+}
+
+export interface ProcurementLeadItem {
+  item: string;
+  category: string;
+  lead_weeks: number;
+  order_by_month_index: number;
+  order_by_label: string;
+  on_site_month_index: number;
+  on_site_label: string;
+  status: string;
+}
+
+export interface ProjectDashboardResponse {
+  id: string;
+  title: string;
+  client_name: string;
+  project_type: string;
+  project_type_label: string;
+  gfa_sqm: number;
+  target_duration_months: number;
+  effective_duration_months: number;
+  active_mode: ViewModeType;
+  allowed_modes: ViewModeType[];
+  review_status: "draft" | "approved";
+  latest_review: ReviewRecord | null;
+  can_edit_assumptions: boolean;
+  can_approve_review: boolean;
+  can_publish_final_deck: boolean;
+  cost_restricted: boolean;
+  as_of_month: number;
+  available_months: {
+    month_index: number;
+    short_label: string;
+    month_only: string;
+    full_label: string;
+    iso_month: string;
+  }[];
+  uploaded_files: {
+    filename: string;
+    size_bytes: number;
+    source: string;
+    file_type: string;
+    extraction_method?: string;
+  }[];
+  parsed_highlights: {
+    schedule_files_count: number;
+    pdf_files_count: number;
+    total_tasks_parsed: number;
+    total_pdf_pages_parsed: number;
+    detected_gfa_sqm: number | null;
+    detected_duration_months: number | null;
+    detected_systems: string[];
+    spec_excerpt: string;
+    parsing_telemetry?: ParsingTelemetryItem[];
+    document_snippets?: { filename: string; extraction_method: string; snippet: string }[];
+  };
+  assumptions: AssumptionsModel;
+  matched_benchmarks: {
+    project_code: string;
+    name: string;
+    location: string;
+    project_type: string;
+    gfa_sqm: number;
+    actual_duration_months: number;
+    similarity_pct: number;
+    unit_cost_usd_per_sqm?: number;
+  }[];
+  sharepoint_source: {
+    source: string;
+    sharepoint_site_url: string;
+    connector_mode: string;
+    last_synced_utc: string;
+    sync_status?: string;
+  };
+  ai_generation_seconds?: number | null;
+  human_review_seconds?: number | null;
+  schedule_source?: string;
+  task_version?: number;
+  kpis: {
+    overall_progress_pct: number;
+    planned_progress_pct: number;
+    schedule_variance_days: number;
+    equipment_utilization_pct: number;
+    peak_workers: number;
+    preliminary_cost_millions: number | null;
+    preliminary_cost_usd: number | null;
+    confidence_band_pct: number | null;
+    unit_cost_usd_per_sqm: number | null;
+  };
+  schedule_module: {
+    today_month_index: number;
+    today_month_label: string;
+    today_full_label: string;
+    scurve: SCurvePoint[];
+    phases: {
+      key: string;
+      name: string;
+      start_month: number;
+      end_month: number;
+      start_label: string;
+      end_label: string;
+      duration_months: number;
+      color: string;
+    }[];
+    work_packages: WorkPackageItem[];
+  };
+  equipment_module: {
+    total_weeks: number;
+    average_utilization_pct: number;
+    items: EquipmentItem[];
+    site_logistics: {
+      recommended_site_office_sqm: number;
+      supervision_staff_capacity: number;
+      worker_welfare_canteen_sqm: number;
+      rebar_laydown_yard_sqm: number;
+    };
+  };
+  manpower_module: {
+    peak_workers: number;
+    peak_month_label: string;
+    average_workers: number;
+    total_man_months: number;
+    csa_share_pct: number;
+    mep_share_pct: number;
+    monthly: ManpowerMonthPoint[];
+    trade_summary: {
+      trade: string;
+      key: string;
+      man_months: number;
+      color: string;
+    }[];
+  };
+  cost_module: {
+    total_preliminary_cost_usd: number;
+    total_cost_millions: number;
+    unit_cost_usd_per_sqm: number;
+    confidence_band_pct: number;
+    low_estimate_millions: number;
+    high_estimate_millions: number;
+    contingency_pct: number;
+    categories: CostCategoryItem[];
+    cash_flow_monthly: CashFlowMonthPoint[];
+  } | null;
+  procurement_module: {
+    lead_time_schedule: ProcurementLeadItem[];
+    progress_claims_monthly: CashFlowMonthPoint[];
+    retention_pct: number;
+  } | null;
+  construction_ops_module: {
+    typical_slab_cycle_days: number;
+    monthly_concrete_target_m3: number;
+    crane_hook_hours_per_month: number;
+    safe_manhours_target: number;
+    field_priorities: string[];
+  } | null;
+  audit_trail: {
+    id: number;
+    user_name: string;
+    action: string;
+    details: Record<string, unknown>;
+    created_at: string;
+  }[];
+}
+
+export interface ChatCitation {
+  id: string;
+  category: string;
+  label: string;
+  detail: string;
+}
+
+export interface ChatMessageItem {
+  id: number;
+  sender: "user" | "assistant";
+  content: string;
+  provider_used: string;
+  latency_ms?: number | null;
+  citations?: ChatCitation[];
+  created_at: string;
+}
+
+export interface ChatHistoryResponse {
+  messages: ChatMessageItem[];
+  suggested_prompts: string[];
+  active_provider: string;
+}
+
+export interface SystemComponentStatus {
+  status: ReadinessStatusType;
+  active_provider: string;
+  configured: boolean;
+  detail: string;
+  connected?: boolean | null;
+}
+
+export interface SystemReadinessResponse {
+  app_env: string;
+  overall_mode: "production" | "demo";
+  checked_at: string;
+  components: Record<string, SystemComponentStatus>;
+  security: {
+    jwt_secret_is_default: boolean;
+    cors_origins_count: number;
+  };
+}
+
+export interface LlmTestResponse {
+  provider_used: string;
+  success: boolean;
+  latency_ms: number;
+  error_class: string | null;
+  detail: string;
+}
+
+export interface BenchmarkSyncResponse {
+  status: string;
+  source: string;
+  record_count: number;
+  synced_at: string;
+  error_class: string | null;
+}
+
+export interface BenchmarkExcelUploadResponse {
+  status: string;
+  source: string;
+  record_count: number;
+  total_benchmarks: number;
+  rows_validated: number;
+  inserted: number;
+  updated: number;
+  batch_deduplicated: number;
+  synced_at: string;
+  detail: string;
+}
+
+export interface ProjectTaskRow {
+  id?: number;
+  sort_order?: number;
+  wbs_code: string;
+  task_name: string;
+  work_package: WorkPackageTaskType;
+  start_week: number;
+  duration_weeks: number;
+  weight_pct: number;
+  percent_complete: number;
+}
+
+export interface ProjectTasksResponse {
+  project_id: string;
+  version: number;
+  schedule_source: string;
+  project_start_date: string;
+  tasks: ProjectTaskRow[];
+}
+
+export interface PilotFeedbackPayload {
+  reviewer_name: string;
+  reviewer_role: PilotRoleType;
+  accuracy_score_1_to_5: number;
+  usability_score_1_to_5: number;
+  human_review_minutes?: number;
+  baseline_manual_hours: number;
+  estimated_cost_variance_pct?: number | null;
+  comments: string;
+}
+
+export interface PilotFeedbackItem extends PilotFeedbackPayload {
+  id: number;
+  project_id: string;
+  ai_run_seconds: number;
+  human_review_minutes: number;
+  created_at: string;
+}
+
+export interface PilotSummaryResponse {
+  total_pilot_projects: number;
+  feedback_count: number;
+  distinct_pm_reviewers: number;
+  distinct_tender_pm_reviewers: number;
+  pm_target_met: boolean;
+  tender_pm_target_met: boolean;
+  avg_ai_run_seconds: number;
+  ai_sla_met: boolean;
+  avg_time_saved_pct: number;
+  avg_ai_share_pct: number;
+  avg_accuracy: number;
+  avg_usability: number;
+  avg_cost_variance_pct: number | null;
+  ied_usability_status: "APPROVED" | "PENDING" | "NOT_APPROVED";
+}

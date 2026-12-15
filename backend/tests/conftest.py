@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.auth import reset_entra_cache, seed_demo_users
+from backend.config import settings
+from backend.database import Base, get_db
+from backend.main import app
+from backend.security import rate_limiter
+from backend.services.sharepoint_provider import reset_sharepoint_provider
+
+
+@pytest.fixture(autouse=True)
+def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", None)
+    monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", None)
+    monkeypatch.setattr(settings, "AZURE_OPENAI_DEPLOYMENT", None)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+    monkeypatch.setattr(settings, "LOCAL_LLM_BASE_URL", "")
+    monkeypatch.setattr(settings, "AUTO_LOCAL_SESSION", True)
+    monkeypatch.setattr(settings, "AUTH_MODE", "hybrid")
+    rate_limiter.reset()
+    reset_sharepoint_provider()
+    reset_entra_cache()
+    yield
+    rate_limiter.reset()
+    reset_sharepoint_provider()
+    reset_entra_cache()
+
+
+@pytest.fixture()
+def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+    test_db_path = tmp_path / "test_planie.db"
+    test_engine = create_engine(
+        f"sqlite:///{test_db_path.as_posix()}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+    TestingSessionLocal = sessionmaker(bind=test_engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    Base.metadata.create_all(bind=test_engine)
+
+    db = TestingSessionLocal()
+    try:
+        seed_demo_users(db)
+    finally:
+        db.close()
+
+    def override_get_db():
+        s = TestingSessionLocal()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as tc:
+        yield tc
+    app.dependency_overrides.clear()
+    test_engine.dispose()
+
+
+def _login_headers(client: TestClient, email: str) -> dict[str, str]:
+    resp = client.post("/api/auth/login", json={"email": email, "password": "planie2026"})
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture()
+def pm_headers(client: TestClient) -> dict[str, str]:
+    return _login_headers(client, "pm@shimizu-dx.com")
+
+
+@pytest.fixture()
+def cm_headers(client: TestClient) -> dict[str, str]:
+    return _login_headers(client, "cm@shimizu-dx.com")
+
+
+@pytest.fixture()
+def proc_headers(client: TestClient) -> dict[str, str]:
+    return _login_headers(client, "procurement@shimizu-dx.com")

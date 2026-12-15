@@ -1,0 +1,53 @@
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Databases, backups & runtime uploads
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backup/
+tmp/
+backend/uploads/
+
+# Python environments & caches
+.venv/
+backend/.venv/
+venv/
+__pycache__/
+*.pyc
+*.py[cod]
+.pytest_cache/
+
+# Node & build artifacts
+node_modules/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+*.log
+
+# Internal/submission binary decks containing author metadata or personal names
+docs/AI_Working_Group_Interim_Report_*.pptx
+DX-1_Grand_Prix_2026_CRE(AI)TORS_SUMMIT_ROUND_1_Solution_Submission_PLANIE by DXpedition.pdf
+
+# Local LLM weights & Foundry cache (keep strictly outside Git)
+*.onnx
+*.onnx.data
+*.gguf
+*.safetensors
+*.bin
+.foundry/
+
+# OS junk
+Thumbs.db
+.DS_Store

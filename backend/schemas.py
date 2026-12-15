@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+from pydantic import BaseModel, Field, model_validator
+
+RoleType = Literal["pm", "cm", "procurement"]
+ViewModeType = Literal["pm", "construction", "procurement"]
+ProjectCategoryType = Literal[
+    "high_rise_commercial",
+    "industrial_factory",
+    "residential",
+    "infrastructure",
+    "mixed_use",
+]
+WorkPackageTaskType = Literal[
+    "Substructure",
+    "Superstructure",
+    "Façade",
+    "Finishing",
+    "MEP",
+]
+PilotRoleType = Literal["pm", "tender_pm", "dept_head", "management", "ied"]
+ReadinessStatusType = Literal["LIVE", "LOCAL_FALLBACK", "MISSING_CONFIG"]
+
+
+class DemoAccountInfo(BaseModel):
+    email: str
+    password_hint: str
+    full_name: str
+    role: RoleType
+    title_badge: str
+    department: str
+    allowed_modes: list[ViewModeType]
+    default_mode: ViewModeType
+    description: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class AuthConfigResponse(BaseModel):
+    auth_mode: Literal["local", "entra", "hybrid"]
+    local_login_enabled: bool
+    demo_accounts_enabled: bool
+    auto_local_session: bool = False
+    entra_enabled: bool
+    entra_tenant_id: str | None = None
+    entra_client_id: str | None = None
+    entra_api_scope: str | None = None
+
+
+class UserResponse(BaseModel):
+    id: int
+    email: str
+    full_name: str
+    role: RoleType
+    title_badge: str
+    department: str
+    allowed_modes: list[ViewModeType]
+    default_mode: ViewModeType
+    auth_provider: str = "local"
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+
+
+class AssumptionsModel(BaseModel):
+    tower_cranes_override: int | None = Field(default=None, ge=1, le=10)
+    duration_buffer_pct: float = Field(default=0.0, ge=-25.0, le=40.0)
+    cost_contingency_pct: float = Field(default=10.0, ge=0.0, le=30.0)
+    manpower_productivity_factor: float = Field(default=1.0, ge=0.70, le=1.35)
+
+
+class ReviewChecklistModel(BaseModel):
+    substructure_duration_verified: bool = False
+    equipment_quantities_confirmed: bool = False
+    manpower_histogram_checked: bool = False
+    cost_contingency_reviewed: bool = False
+
+
+class ReviewSignOffRequest(BaseModel):
+    reviewer_name: str = Field(..., min_length=2, max_length=160)
+    checklist: ReviewChecklistModel
+    notes: str = Field(default="", max_length=2000)
+    approved: bool = True
+
+
+class ReviewRecordResponse(BaseModel):
+    id: int
+    reviewer_name: str
+    checklist: ReviewChecklistModel
+    notes: str
+    approved: bool
+    signed_at: datetime
+
+
+class PipelineMilestone(BaseModel):
+    stage: str
+    title: str
+    detail: str
+    data: dict[str, Any] = {}
+    elapsed_seconds: float = 0.0
+
+
+class PipelineStatusResponse(BaseModel):
+    id: str
+    title: str
+    stage: Literal["PLAN", "GENERATE", "REVIEW", "LAUNCH", "FAILED"]
+    stage_index: int  # 1..4
+    progress_pct: int
+    status_message: str
+    steps_completed: list[str]
+    is_ready: bool
+    milestones: list[PipelineMilestone] = []
+    ai_generation_seconds: float | None = None
+    sla_seconds: int = 300
+    sla_met: bool | None = None
+    parsing_telemetry: list[dict[str, Any]] = []
+
+
+class ProjectSummaryItem(BaseModel):
+    id: str
+    title: str
+    client_name: str
+    project_type: str
+    gfa_sqm: float
+    target_duration_months: int
+    selected_mode: ViewModeType
+    review_status: Literal["draft", "approved"]
+    created_at: datetime
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    active_mode: ViewModeType | None = None
+
+
+class ChatMessageItem(BaseModel):
+    id: int
+    sender: Literal["user", "assistant"]
+    content: str
+    provider_used: str
+    latency_ms: int | None = None
+    citations: list[dict[str, Any]] = []
+    created_at: datetime
+
+
+class ChatHistoryResponse(BaseModel):
+    messages: list[ChatMessageItem]
+    suggested_prompts: list[str]
+    active_provider: str
+
+
+class ExportPptxRequest(BaseModel):
+    draft_preview: bool = False
+    active_mode: ViewModeType = "pm"
+    as_of_month: int | None = None
+    include_wbs: bool = False
+
+
+class SystemComponentStatus(BaseModel):
+    status: ReadinessStatusType
+    active_provider: str
+    configured: bool
+    detail: str
+    connected: bool | None = None
+
+
+class SystemReadinessResponse(BaseModel):
+    app_env: str
+    overall_mode: Literal["production", "demo"]
+    checked_at: datetime
+    components: dict[str, SystemComponentStatus]
+    security: dict[str, Any] = {}
+
+
+class LlmTestResponse(BaseModel):
+    provider_used: str
+    success: bool
+    latency_ms: int
+    error_class: str | None = None
+    detail: str = ""
+
+
+class BenchmarkSyncResponse(BaseModel):
+    status: str
+    source: str
+    record_count: int
+    synced_at: datetime
+    error_class: str | None = None
+    detail: str = ""
+
+
+class BenchmarkExcelUploadResponse(BaseModel):
+    status: str
+    source: str
+    record_count: int
+    total_benchmarks: int
+    rows_validated: int
+    inserted: int
+    updated: int
+    batch_deduplicated: int = 0
+    synced_at: datetime
+    detail: str = ""
+
+
+class ProjectTaskInput(BaseModel):
+    wbs_code: str = Field(..., min_length=1, max_length=40)
+    task_name: str = Field(..., min_length=1, max_length=240)
+    work_package: WorkPackageTaskType
+    start_week: int = Field(..., ge=1, le=500)
+    duration_weeks: float = Field(..., gt=0.0, le=300.0)
+    weight_pct: float = Field(..., ge=0.0, le=100.0)
+    percent_complete: float = Field(..., ge=0.0, le=100.0)
+
+
+class ProjectTaskResponse(ProjectTaskInput):
+    id: int
+    sort_order: int
+
+
+class ProjectTasksResponse(BaseModel):
+    project_id: str
+    version: int
+    schedule_source: str
+    project_start_date: str
+    tasks: list[ProjectTaskResponse]
+
+
+class UpdateProjectTasksRequest(BaseModel):
+    tasks: list[ProjectTaskInput] = Field(..., min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def _check_total_weight(self) -> "UpdateProjectTasksRequest":
+        total_w = sum(t.weight_pct for t in self.tasks)
+        if total_w <= 0.0:
+            raise ValueError("Total task weight_pct must be greater than 0.")
+        return self
+
+
+class PilotFeedbackCreate(BaseModel):
+    reviewer_name: str = Field(..., min_length=2, max_length=160)
+    reviewer_role: PilotRoleType
+    accuracy_score_1_to_5: int = Field(..., ge=1, le=5)
+    usability_score_1_to_5: int = Field(..., ge=1, le=5)
+    human_review_minutes: float | None = Field(default=None, ge=0.1, le=10000.0)
+    baseline_manual_hours: float = Field(default=56.0, ge=1.0, le=1000.0)
+    estimated_cost_variance_pct: float | None = Field(default=None, ge=-100.0, le=100.0)
+    comments: str = Field(default="", max_length=2000)
+
+
+class PilotFeedbackResponse(BaseModel):
+    id: int
+    project_id: str
+    reviewer_name: str
+    reviewer_role: PilotRoleType
+    ai_run_seconds: float
+    human_review_minutes: float
+    baseline_manual_hours: float
+    accuracy_score_1_to_5: int
+    usability_score_1_to_5: int
+    estimated_cost_variance_pct: float | None = None
+    comments: str
+    created_at: datetime
+
+
+class PilotSummaryResponse(BaseModel):
+    total_pilot_projects: int
+    feedback_count: int
+    distinct_pm_reviewers: int
+    distinct_tender_pm_reviewers: int
+    pm_target_met: bool
+    tender_pm_target_met: bool
+    avg_ai_run_seconds: float
+    ai_sla_met: bool
+    avg_time_saved_pct: float
+    avg_ai_share_pct: float
+    avg_accuracy: float
+    avg_usability: float
+    avg_cost_variance_pct: float | None = None
+    ied_usability_status: Literal["APPROVED", "PENDING", "NOT_APPROVED"]
+
+
+class ProjectDashboardResponse(BaseModel):
+    id: str
+    title: str
+    client_name: str
+    project_type: str
+    project_type_label: str
+    gfa_sqm: float
+    target_duration_months: int
+    effective_duration_months: int
+    active_mode: ViewModeType
+    allowed_modes: list[ViewModeType]
+    review_status: Literal["draft", "approved"]
+    latest_review: ReviewRecordResponse | None = None
+    can_edit_assumptions: bool
+    can_approve_review: bool
+    can_publish_final_deck: bool
+    cost_restricted: bool
+
+    as_of_month: int
+    available_months: list[dict[str, Any]]
+    uploaded_files: list[dict[str, Any]]
+    parsed_highlights: dict[str, Any]
+    assumptions: AssumptionsModel
+    matched_benchmarks: list[dict[str, Any]]
+    sharepoint_source: dict[str, Any]
+
+    ai_generation_seconds: float | None = None
+    human_review_seconds: float | None = None
+    schedule_source: str = "benchmark_template"
+    task_version: int = 0
+
+    kpis: dict[str, Any]
+    schedule_module: dict[str, Any]
+    equipment_module: dict[str, Any]
+    manpower_module: dict[str, Any]
+    cost_module: dict[str, Any] | None = None
+    procurement_module: dict[str, Any] | None = None
+    construction_ops_module: dict[str, Any] | None = None
+    audit_trail: list[dict[str, Any]] = []

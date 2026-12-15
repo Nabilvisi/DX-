@@ -1,0 +1,403 @@
+import type {
+  AssumptionsModel,
+  AuthConfigResponse,
+  BenchmarkExcelUploadResponse,
+  BenchmarkSyncResponse,
+  ChatCitation,
+  ChatHistoryResponse,
+  ChatMessageItem,
+  DemoAccountInfo,
+  LlmTestResponse,
+  PilotFeedbackItem,
+  PilotFeedbackPayload,
+  PilotSummaryResponse,
+  PipelineStatusResponse,
+  ProjectDashboardResponse,
+  ProjectSummaryItem,
+  ProjectTaskRow,
+  ProjectTasksResponse,
+  ReviewChecklistModel,
+  SystemReadinessResponse,
+  TokenResponse,
+  UserInfo,
+  ViewModeType,
+} from "../types/planie";
+
+const TOKEN_KEY = "planie_jwt_token";
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+export class BenchmarkUploadError extends Error {
+  rowErrors: string[];
+  statusCode: number;
+
+  constructor(message: string, statusCode: number, rowErrors: string[] = []) {
+    super(message);
+    this.name = "BenchmarkUploadError";
+    this.statusCode = statusCode;
+    this.rowErrors = rowErrors;
+  }
+}
+
+async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (!(options.body instanceof FormData) && !headers.has("Content-Type") && options.body) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const resp = await fetch(url, { ...options, headers });
+  if (!resp.ok) {
+    let errDetail = `Request failed (${resp.status})`;
+    try {
+      const payload = await resp.json();
+      if (payload?.detail) {
+        errDetail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail);
+      }
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(errDetail);
+  }
+  return (await resp.json()) as T;
+}
+
+export const api = {
+  getAuthConfig: () => apiFetch<AuthConfigResponse>("/api/auth/config"),
+
+  getDemoAccounts: () => apiFetch<DemoAccountInfo[]>("/api/auth/demo-accounts"),
+
+  login: (email: string, password: string) =>
+    apiFetch<TokenResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+
+  entraSession: async (entraAccessToken: string): Promise<TokenResponse> => {
+    const resp = await fetch("/api/auth/entra/session", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${entraAccessToken}`,
+        "Content-Type": "application/json",
+      },
+    });
+    if (!resp.ok) {
+      let detail = `Entra SSO exchange failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (err?.detail) detail = err.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return (await resp.json()) as TokenResponse;
+  },
+
+  getMe: () => apiFetch<UserInfo>("/api/auth/me"),
+
+  getSystemReadiness: () => apiFetch<SystemReadinessResponse>("/api/system/readiness"),
+
+  testLlmConnection: () =>
+    apiFetch<LlmTestResponse>("/api/system/test-llm", { method: "POST" }),
+
+  syncSharePointBenchmarks: () =>
+    apiFetch<BenchmarkSyncResponse>("/api/benchmarks/sync", { method: "POST" }),
+
+  downloadBenchmarkTemplate: async (): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const resp = await fetch("/api/benchmarks/template", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      let detail = `Template download failed (${resp.status})`;
+      try {
+        const payload = await resp.json();
+        if (payload?.detail) {
+          detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail);
+        }
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    return {
+      blob: await resp.blob(),
+      filename: match ? match[1] : "shimizu_benchmarks_template.xlsx",
+    };
+  },
+
+  uploadBenchmarkExcel: (
+    file: File,
+    onUploadProgress?: (pct: number) => void
+  ): Promise<BenchmarkExcelUploadResponse> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/benchmarks/upload-excel");
+      const token = getStoredToken();
+      if (token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      }
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onUploadProgress) {
+          onUploadProgress(Math.round((ev.loaded / ev.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(JSON.parse(xhr.responseText) as BenchmarkExcelUploadResponse);
+          return;
+        }
+        try {
+          const payload = JSON.parse(xhr.responseText);
+          const detail = payload?.detail;
+          if (detail && typeof detail === "object" && Array.isArray(detail.errors)) {
+            reject(
+              new BenchmarkUploadError(
+                String(detail.message || `Excel validation failed (${xhr.status})`),
+                xhr.status,
+                detail.errors.map((item: unknown) => String(item))
+              )
+            );
+            return;
+          }
+          const msg =
+            typeof detail === "string"
+              ? detail
+              : detail
+              ? JSON.stringify(detail)
+              : `Excel upload failed (${xhr.status})`;
+          reject(new BenchmarkUploadError(msg, xhr.status));
+        } catch {
+          reject(new BenchmarkUploadError(`Excel upload failed (${xhr.status})`, xhr.status));
+        }
+      };
+      xhr.onerror = () =>
+        reject(new BenchmarkUploadError("Network error while uploading benchmark workbook.", 0));
+      const formData = new FormData();
+      formData.append("file", file);
+      xhr.send(formData);
+    });
+  },
+
+  listProjects: () => apiFetch<ProjectSummaryItem[]>("/api/projects"),
+
+  createProjectWithProgress: (
+    formData: FormData,
+    onUploadProgress?: (pct: number) => void
+  ): Promise<{ id: string; title: string; pipeline_stage: string; pipeline_progress: number }> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/projects");
+      const token = getStoredToken();
+      if (token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      }
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onUploadProgress) {
+          onUploadProgress(Math.round((ev.loaded / ev.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(JSON.parse(xhr.responseText));
+        } else {
+          try {
+            const err = JSON.parse(xhr.responseText);
+            reject(new Error(err.detail || `Upload failed (${xhr.status})`));
+          } catch {
+            reject(new Error(`Upload failed (${xhr.status})`));
+          }
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error while uploading project files."));
+      xhr.send(formData);
+    });
+  },
+
+  getPipelineStatus: (projectId: string) =>
+    apiFetch<PipelineStatusResponse>(`/api/projects/${projectId}/status`),
+
+  getDashboard: (projectId: string, mode?: ViewModeType, asOfMonth?: number) => {
+    const params = new URLSearchParams();
+    if (mode) params.set("mode", mode);
+    if (asOfMonth !== undefined) params.set("as_of_month", String(asOfMonth));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<ProjectDashboardResponse>(`/api/projects/${projectId}${qs}`);
+  },
+
+  getTasks: (projectId: string) =>
+    apiFetch<ProjectTasksResponse>(`/api/projects/${projectId}/tasks`),
+
+  updateTasks: (
+    projectId: string,
+    tasks: ProjectTaskRow[],
+    mode?: ViewModeType,
+    asOfMonth?: number
+  ) => {
+    const params = new URLSearchParams();
+    if (mode) params.set("mode", mode);
+    if (asOfMonth !== undefined) params.set("as_of_month", String(asOfMonth));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<ProjectDashboardResponse>(`/api/projects/${projectId}/tasks${qs}`, {
+      method: "PATCH",
+      body: JSON.stringify({ tasks }),
+    });
+  },
+
+  updateAssumptions: (
+    projectId: string,
+    payload: AssumptionsModel,
+    mode?: ViewModeType,
+    asOfMonth?: number
+  ) => {
+    const params = new URLSearchParams();
+    if (mode) params.set("mode", mode);
+    if (asOfMonth !== undefined) params.set("as_of_month", String(asOfMonth));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<ProjectDashboardResponse>(`/api/projects/${projectId}/assumptions${qs}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitReviewSignOff: (
+    projectId: string,
+    payload: {
+      reviewer_name: string;
+      checklist: ReviewChecklistModel;
+      notes: string;
+      approved: boolean;
+    }
+  ) =>
+    apiFetch<ProjectDashboardResponse>(`/api/projects/${projectId}/review`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  submitPilotFeedback: (projectId: string, payload: PilotFeedbackPayload) =>
+    apiFetch<PilotFeedbackItem>(`/api/projects/${projectId}/pilot-feedback`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getPilotSummary: () => apiFetch<PilotSummaryResponse>("/api/pilot/summary"),
+
+  exportPilotCsv: async (): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const resp = await fetch("/api/pilot/export-csv", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      throw new Error(`CSV export failed (${resp.status})`);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match ? match[1] : "PLANIE_Pilot_KPI_Feedback.csv";
+    return { blob: await resp.blob(), filename };
+  },
+
+  getChatHistory: (projectId: string) =>
+    apiFetch<ChatHistoryResponse>(`/api/projects/${projectId}/chat`),
+
+  sendChatMessage: (projectId: string, message: string, activeMode?: ViewModeType) =>
+    apiFetch<{
+      user_message: ChatMessageItem;
+      assistant_message: ChatMessageItem;
+      provider_used: string;
+      latency_ms: number;
+      citations: ChatCitation[];
+      fallback_used?: boolean;
+      fallback_notice?: string | null;
+    }>(`/api/projects/${projectId}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message, active_mode: activeMode ?? null }),
+    }),
+
+  exportPptx: async (
+    projectId: string,
+    draftPreview: boolean,
+    activeMode: ViewModeType,
+    asOfMonth?: number
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const resp = await fetch(`/api/projects/${projectId}/export-pptx`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        draft_preview: draftPreview,
+        active_mode: activeMode,
+        as_of_month: asOfMonth ?? null,
+        include_wbs: true,
+      }),
+    });
+    if (!resp.ok) {
+      let detail = `Export failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (err?.detail) detail = err.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match ? match[1] : `PLANIE_Export_${draftPreview ? "DRAFT" : "FINAL"}.pptx`;
+    const blob = await resp.blob();
+    return { blob, filename };
+  },
+
+  exportMspdiXml: async (
+    projectId: string,
+    activeMode: ViewModeType
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const resp = await fetch(`/api/projects/${projectId}/export/mspdi-xml?mode=${encodeURIComponent(activeMode)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      throw new Error(`MS Project XML export failed (${resp.status})`);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    return { blob: await resp.blob(), filename: match ? match[1] : "PLANIE_Schedule_WBS.xml" };
+  },
+
+  exportExcel: async (
+    projectId: string,
+    activeMode: ViewModeType,
+    asOfMonth?: number
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const params = new URLSearchParams({ mode: activeMode });
+    if (asOfMonth !== undefined) params.set("as_of_month", String(asOfMonth));
+    const resp = await fetch(`/api/projects/${projectId}/export/excel?${params.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      throw new Error(`Excel export failed (${resp.status})`);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    return { blob: await resp.blob(), filename: match ? match[1] : "PLANIE_Schedule.xlsx" };
+  },
+};
