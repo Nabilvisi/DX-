@@ -43,9 +43,9 @@ When `AUTH_MODE=hybrid` or `local`, quick-switch demo cards are displayed on `/l
 
 | Role | Demo Account | Authorized Modes & Guardrails |
 | :--- | :--- | :--- |
-| **Project Manager / Tender PM** | `pm@shimizu-dx.com` (`Nabil Visi Samawi`) | Full access to **PM**, **Construction**, and **Procurement** modes; System Readiness & SharePoint Sync; Assumptions & WBS Task Editor; Human Review Sign-Off; Pilot KPI Summary & CSV Export; Final `.pptx` Export. |
-| **Construction Manager (CM)** | `cm@shimizu-dx.com` (`Astiti Dana Oktaviani`) | **Construction Mode** only. Commercial cost/margin/cash-flow modules and unit $/m² fields are redacted server-side (`build_dashboard_response()` and AI Genie prompt sanitization). |
-| **Procurement Manager** | `procurement@shimizu-dx.com` (`Shafa Nabiila Putri Melson`) | **Procurement Mode** only: S-Curve, Monthly Progress Claims, Long-Lead Equipment/Material PO dates & Cash Flow schedule. |
+| **Project Manager / Tender PM** | `pm@shimizu-dx.com` (`Demo PM`) | Full access to **PM**, **Construction**, and **Procurement** modes; System Readiness & SharePoint Sync; Assumptions & WBS Task Editor; Human Review Sign-Off; Pilot KPI Summary & CSV Export; Final `.pptx` Export. |
+| **Construction Manager (CM)** | `cm@shimizu-dx.com` (`Demo CM`) | **Construction Mode** only. Commercial cost/margin/cash-flow modules and unit $/m² fields are redacted server-side (`build_dashboard_response()` and AI Genie prompt sanitization). |
+| **Procurement Manager** | `procurement@shimizu-dx.com` (`Demo Procurement`) | **Procurement Mode** only: S-Curve, Monthly Progress Claims, Long-Lead Equipment/Material PO dates & Cash Flow schedule. |
 
 ---
 
@@ -56,11 +56,11 @@ Copy `.env.example` (or `backend/.env.example`) to `.env`. Never commit `.env` (
 | Module | Key Environment Variables | Local Fallback Behavior |
 | :--- | :--- | :--- |
 | **SharePoint / MS Graph** | `SHAREPOINT_TENANT_ID`, `SHAREPOINT_CLIENT_ID`, `SHAREPOINT_CLIENT_SECRET`, `SHAREPOINT_SITE_ID`, `SHAREPOINT_LIST_ID`, `SHAREPOINT_CACHE_TTL_SECONDS`, `LOCAL_BENCHMARK_XLSX_PATH` | Uses OneDrive/local `.xlsx` if `LOCAL_BENCHMARK_XLSX_PATH` is set, else `backend/data/historical_projects.json` (6 Shimizu benchmarks) |
-| **Live AI Genie & Vision** | `LLM_PROVIDER=auto\|gemini\|openai\|rule_engine`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | Deterministic engineering rule engine (`rule_engine`) |
-| **Scanned PDF / Drawing OCR** | `OCR_MAX_PAGES`, `OCR_TEXT_DENSITY_THRESHOLD`, `TESSERACT_CMD` (or `GEMINI_API_KEY`/`OPENAI_API_KEY` for Vision AI) | Selectable text PDFs + DXF parsed natively; scanned PDFs fall back gracefully with `ocr_unavailable_fallback` |
-| **Microsoft Entra ID SSO** | `AUTH_MODE=local\|entra\|hybrid`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_AUDIENCE`, `ENTRA_API_SCOPE`, `ENTRA_ROLE_MAP_JSON`, `VITE_ENTRA_*` | Local JWT + demo persona switcher |
-| **Database & Migrations** | `DATABASE_URL` (`sqlite:///...` or `postgresql+psycopg://...`), `DB_AUTO_CREATE` | Local `backend/planie.db` SQLite |
-| **HTTP Security** | `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `MAX_UPLOAD_MB`, `RATE_LIMIT_LOGIN_PER_MINUTE`, `RATE_LIMIT_CHAT_PER_MINUTE` | Localhost CORS origins + security headers + rate limiting |
+| **Live AI Genie & Vision** | `LLM_PROVIDER=auto\|azure_openai\|local_llm\|rule_engine`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL` | Public Gemini/OpenAI fallbacks are blocked by enterprise policy (`SEC05`). Degrades cleanly to deterministic engineering rule engine (`rule_engine`). |
+| **Scanned PDF / Drawing OCR** | `OCR_MAX_PAGES`, `OCR_TEXT_DENSITY_THRESHOLD`, `TESSERACT_CMD`, `AZURE_OPENAI_*` (Vision AI) | Selectable text PDFs + DXF parsed natively; scanned PDFs fall back to local Tesseract OCR or gracefully with `ocr_unavailable_fallback`. |
+| **Microsoft Entra ID SSO** | `AUTH_MODE=local\|entra\|hybrid`, `AUTO_LOCAL_SESSION=false`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_AUDIENCE`, `ENTRA_API_SCOPE`, `ENTRA_ROLE_MAP_JSON`, `VITE_ENTRA_*` | Fail-closed when `AUTH_MODE=entra` (local login & demo accounts disabled). In `local`/`hybrid`, local JWT auth is available. |
+| **Database & Migrations** | `DATABASE_URL` (`sqlite:///...` or `postgresql+psycopg://...`), `DB_AUTO_CREATE` | Blank `DATABASE_URL` defaults to `backend/planie.db` SQLite; Docker Compose uses PostgreSQL 16 + Alembic (`upgrade head`). |
+| **HTTP Security** | `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_IPS`, `MAX_UPLOAD_MB`, `RATE_LIMIT_LOGIN_PER_MINUTE`, `RATE_LIMIT_CHAT_PER_MINUTE` | Localhost CORS allowlist, trusted-proxy-aware rate limiting, security headers, formula-injection escaping, and project-level ACL (`project_members`). |
 
 ---
 
@@ -71,10 +71,12 @@ Copy `.env.example` (or `backend/.env.example`) to `.env`. Never commit `.env` (
 backend\.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head
 backend\.venv\Scripts\alembic.exe -c backend\alembic.ini check
 
-# Production Docker Compose (PostgreSQL 16 + FastAPI + Nginx SPA)
+# Production Docker Compose (PostgreSQL 16 + FastAPI single-worker default + Nginx SPA)
 docker compose up -d --build
 ```
 See [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) for Shimizu internal server setup, Microsoft Entra ID App Registration (`PLANIE.PM` / `PLANIE.CM` / `PLANIE.Procurement`), and SharePoint Graph permissions.
+
+> **CI Pipeline:** `.github/workflows/ci.yml` runs `pytest backend/tests -q` (Python 3.12), `npx tsc --noEmit`, and `npm run build` (Node 22) on every push and PR to `main`.
 
 ---
 

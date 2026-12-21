@@ -14,8 +14,8 @@ PLANIE v2.0 is architected as a **3-Tier Modular Monolith** optimized for dual-t
 
 1. **3-Tier Modular Monolith:**
    - **Presentation Tier (`frontend/`):** React 18 + TypeScript + Vite SPA using Tailwind CSS and Recharts, served via Vite dev server (`:5173`) locally or Nginx (`1.27-alpine` `:80`, mapped to `:8080`) in Docker.
-   - **Application & Domain Tier (`backend/`):** FastAPI (`uvicorn` / multi-worker container) exposing 29 REST endpoints across 6 modular routers, security middleware, and 8 pure-Python domain services.
-   - **Persistence & Adapter Tier:** SQLAlchemy 2.0 ORM + Alembic schema migrations supporting `SQLite` (local) and `PostgreSQL 16` (`psycopg` with `pool_pre_ping=True`), plus pluggable adapters for SharePoint, LLMs, and Vision/OCR.
+   - **Application & Domain Tier (`backend/`):** FastAPI (`uvicorn`, `WEB_CONCURRENCY=1` default in Docker until rate limit/cache move to Redis) exposing 30 REST endpoints across 6 modular routers, security middleware, and 9 pure-Python domain services.
+   - **Persistence & Adapter Tier:** SQLAlchemy 2.0 ORM + Alembic schema migrations (3 revisions, 8 tables including `project_members`) supporting `SQLite` (local) and `PostgreSQL 16` (`psycopg` with `pool_pre_ping=True`), plus pluggable adapters for SharePoint, LLMs, and Vision/OCR.
 2. **Hybrid Env-Driven Graceful Fallback Pattern:** All five external integration axes resolve dynamically at runtime via `backend/config.py` and report health through `GET /api/system/readiness`.
 3. **Defense-in-Depth Server-Side RBAC:** Client-side UI hiding is strictly secondary. Commercial cost/margin/cash-flow stripping occurs on the server inside `build_dashboard_response()`, `list_historical_benchmarks()`, `sanitize_context_for_role()`, `build_project_pptx()`, and `export_schedule_excel()`.
 4. **Fail-Closed Authentication & Anti-500 AI Resilience:** Setting `AUTH_MODE=entra` disables local login (`403`), disables demo accounts (`[]`), and forces `auto_local_session=false`. Conversely, AI chat (`POST /api/projects/{id}/chat`) guarantees HTTP `200` under any provider failure via cascading failover to `_deterministic_engineering_reply()`.
@@ -25,8 +25,8 @@ PLANIE v2.0 is architected as a **3-Tier Modular Monolith** optimized for dual-t
 | Subsystem Key (`/api/system/readiness`) | Zero-IT / `LOCAL_FALLBACK` State | Enterprise `LIVE` State | `MISSING_CONFIG` Trigger |
 | :--- | :--- | :--- | :--- |
 | **`sharepoint_graph`** | `local_json_mirror` (`historical_projects.json`, 6 seed records) or `local_excel_sync` (`LOCAL_BENCHMARK_XLSX_PATH`) | `microsoft_graph` (OAuth2 `client_credentials` -> SharePoint List REST API) | Partial `SHAREPOINT_*` env vars (1–4 of 5 set) |
-| **`llm_provider`** | `rule_engine` (deterministic construction engineering engine) | `azure_openai` -> `local_llm` (Microsoft Foundry Local) -> `gemini` -> `openai` | Explicit `LLM_PROVIDER` set without matching credentials/URL |
-| **`ocr_vision`** | `local_tesseract` (when `pytesseract` + `tesseract` binary present) | `azure_openai_vision` -> `gemini_vision` -> `openai_vision` | No Vision API key and no Tesseract binary (`ocr_unavailable_fallback`) |
+| **`llm_provider`** | `rule_engine` (deterministic construction engineering engine) | `azure_openai` -> `local_llm` (Microsoft Foundry Local) — public Gemini/OpenAI blocked (`SEC05`) | Explicit `LLM_PROVIDER` set to blocked public provider or missing credentials/URL |
+| **`ocr_vision`** | `local_tesseract` (when `pytesseract` + `tesseract` binary present) | `azure_openai_vision` (public Gemini/OpenAI Vision blocked per `SEC05`) | No Azure OpenAI Vision config and no Tesseract binary (`ocr_unavailable_fallback`) |
 | **`auth_mode`** | `local_jwt_demo` (`AUTH_MODE`: `local` or `hybrid` without Entra) | `entra_oidc` (`AUTH_MODE=entra`) or `hybrid_entra_and_local` | `AUTH_MODE=entra` requested without `ENTRA_TENANT_ID`/`ENTRA_CLIENT_ID` |
 | **`database_engine`** | `sqlite` (`backend/planie.db`, `check_same_thread=False`) | `postgresql` (`psycopg` pool, `pool_size=5`, `max_overflow=10`) | `DATABASE_URL` points to PostgreSQL but `SELECT 1` fails |
 
@@ -93,9 +93,9 @@ flowchart TB
 | `backend/main.py` | API Bootstrap | FastAPI app factory, `lifespan` startup (`Base.metadata.create_all` if `DB_AUTO_CREATE`, `seed_demo_users`, sample PDF generation, SharePoint warm-up thread), middleware registration, `GET /api/health`. |
 | `backend/config.py` | Configuration | Pydantic `Settings` (`BaseSettings`) loading `.env` / `backend/.env`, normalizing blank strings to `None`, computing `sharepoint_configured`, `azure_openai_configured`, `local_llm_configured`, `entra_configured`, `effective_auth_mode`. |
 | `backend/database.py` | Persistence | `build_engine()` dual dialect builder (`sqlite` vs. `postgresql`), `SessionLocal`, `Base`, `get_db()` generator. |
-| `backend/models.py` | Data Model | 7 SQLAlchemy ORM models (`User`, `ProjectRun`, `ProjectTask`, `PilotFeedback`, `ReviewRecord`, `ChatMessage`, `AuditLog`). |
+| `backend/models.py` | Data Model | 8 SQLAlchemy ORM models (`User`, `ProjectRun`, `ProjectMember`, `ProjectTask`, `PilotFeedback`, `ReviewRecord`, `ChatMessage`, `AuditLog`). |
 | `backend/schemas.py` | Contracts | Pydantic v2 request/response DTOs (`ProjectDashboardResponse`, `AssumptionsModel`, `ProjectTaskInput`, `PilotSummaryResponse`, `SystemReadinessResponse`, etc.). |
-| `backend/security.py` | Hardening | `SecurityHeadersMiddleware`, `MaxBodySizeMiddleware`, `RateLimiter` (thread-safe sliding window), `validate_upload()` (extension + size + magic bytes). |
+| `backend/security.py` | Hardening | `SecurityHeadersMiddleware`, `MaxBodySizeMiddleware`, `RateLimiter` (thread-safe sliding window with `TRUSTED_PROXY_IPS`), `validate_upload()`, `sanitize_spreadsheet_cell()` formula-injection escaping. |
 | `backend/auth.py` | Identity & RBAC | PBKDF2-SHA256 password hashing, HS256 session JWTs, `EntraTokenVerifier` (RS256 JWKS), `resolve_entra_role()`, `provision_entra_user()`, `get_current_user()`, `require_pm_user()`, `ROLE_ALLOWED_MODES`. |
 | `backend/routers/auth_router.py` | Auth API | `/api/auth/config`, `/demo-accounts`, `/login` (rate-limited), `/entra/session`, `/me`. |
 | `backend/routers/projects_router.py` | Project API | Project creation, 4-stage `run_estimation_pipeline()`, `build_dashboard_response()` RBAC sanitizer, WBS `tasks`, `assumptions`, `review`, `pilot-feedback`, `.pptx`/`.xml`/`.xlsx` exports. |
@@ -112,7 +112,8 @@ flowchart TB
 | `backend/services/schedule_exporter.py` | Schedule Export | `export_mspdi_xml()` (`http://schemas.microsoft.com/project` XML) and `export_schedule_excel()` (4-sheet styled `openpyxl` workbook with CM redaction). |
 | `backend/services/sample_presets.py` | Presets | 3 multi-typology sample generators (`commercial_tower`, `industrial_plant`, `mixed_use_complex`). |
 | `backend/scripts/import_benchmarks.py` | Data Tooling | 25-column `.xlsx` template generator, `BenchmarkRowInput` Pydantic validator, atomic `.json.tmp` merge, SharePoint CSV exporter. |
-| `backend/alembic/` | Migrations | Alembic `env.py` (SQLite batch mode + PostgreSQL) and initial v2 schema `20261215_0208_6813d1f86ba5_v2_initial_schema.py`. |
+| `backend/services/wbs_checker.py` | WBS Review | Read-only deterministic WBS validation (`check_wbs_draft`, `WBS_CHECK_TOOL_SCHEMA`, Rule `WBS-R01` missing predecessor; `WBS-R02`/`WBS-R03` backlog pending `AI01`). |
+| `backend/alembic/` | Migrations | Alembic `env.py` (SQLite batch mode + PostgreSQL) and 3 revisions: `6813d1f86ba5` (initial v2), `a7c4e9b2d1f0` (task links/milestone/calendar), `b8e5f1a3c2d9` (`project_members`). |
 | `frontend/src/` | SPA UI | `App.tsx`, `AuthContext.tsx`, `entraAuth.ts`, `api/client.ts`, 4 route pages, and 14 domain/visualization components. |
 
 ---
@@ -481,8 +482,9 @@ sequenceDiagram
 | `POST` | `/api/projects` | `get_current_user` | Multipart form (`title`, `gfa_sqm`, `selected_mode`, `sample_preset`, `sync_pipeline`, `files`) | `201` (`id`, `pipeline_stage`, `files_accepted`), `400`, `403`, `413` |
 | `GET` | `/api/projects/{project_id}/status` | `get_current_user` | None | `200` (`PipelineStatusResponse` + SLA & telemetry), `404` |
 | `GET` | `/api/projects/{project_id}` | `get_current_user` | `?mode=` (`pm`, `construction`, `procurement`) & `&as_of_month=N` | `200` (`ProjectDashboardResponse` RBAC-filtered), `403`, `404`, `409` |
-| `GET` | `/api/projects/{project_id}/tasks` | `get_current_user` | None | `200` (`ProjectTasksResponse` with latest version tasks), `404` |
-| `PATCH` | `/api/projects/{project_id}/tasks` | `require_pm_user` | `UpdateProjectTasksRequest` + optional `?mode=&as_of_month=` | `200` (`ProjectDashboardResponse`, resets `approved->draft`), `403`, `404`, `422` |
+| `GET` | `/api/projects/{project_id}/tasks` | `get_current_user` | None | `200` (`ProjectTasksResponse` with latest version tasks, links, milestones, calendars), `403`, `404` |
+| `GET` | `/api/projects/{project_id}/wbs-check` | `get_current_user` | None | `200` (Read-only `WBS-R01` assessment), `403`, `404` |
+| `PATCH` | `/api/projects/{project_id}/tasks` | `require_pm_user` | `UpdateProjectTasksRequest` (`expected_version` optimistic lock) + `?mode=&as_of_month=` | `200` (`ProjectDashboardResponse`, resets `approved->draft`), `403`, `404`, `409`, `422` |
 | `PATCH` | `/api/projects/{project_id}/assumptions` | `require_pm_user` | `AssumptionsModel` + optional `?mode=&as_of_month=` | `200` (`ProjectDashboardResponse`, resets `approved->draft`), `403`, `404`, `422` |
 | `POST` | `/api/projects/{project_id}/review` | `require_pm_user` | `ReviewSignOffRequest` (4 mandatory checklist booleans) | `200` (`ProjectDashboardResponse`), `400`, `403`, `404` |
 | `POST` | `/api/projects/{project_id}/pilot-feedback` | `get_current_user` | `PilotFeedbackCreate` (`accuracy_score_1_to_5`, `usability_score_1_to_5`, etc.) | `201` (`PilotFeedbackResponse`), `400` (if not approved), `404` |
@@ -510,8 +512,8 @@ sequenceDiagram
 | `DB_AUTO_CREATE` | `true` (`false` in Docker) | Backend/DB | **Yes** | Disable in prod so Alembic controls schema migrations exclusively |
 | `HISTORICAL_JSON_PATH` | `backend/data/historical_projects.json` | Backend | No | Path to seed/uploaded JSON benchmark data bank (alias `PLANIE_HISTORICAL_JSON`) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `planie` / *(required)* / `planie_db` | Docker DB | **Yes** | PostgreSQL 16 container bootstrap credentials |
-| `WEB_CONCURRENCY` | `2` | Docker API | No | Uvicorn worker count in `backend/docker-entrypoint.sh` |
-| `LLM_PROVIDER` | `auto` | AI Engine | No | `auto`, `azure_openai`, `local_llm`, `gemini`, `openai`, `rule_engine` |
+| `WEB_CONCURRENCY` | `1` | Docker API | No | Uvicorn worker count in `backend/docker-entrypoint.sh` (keep `1` until rate limit/cache move to Redis) |
+| `LLM_PROVIDER` | `auto` | AI Engine | No | `auto`, `azure_openai`, `local_llm`, `rule_engine` (`gemini`/`openai` blocked per `SEC05`) |
 | `AZURE_OPENAI_ENDPOINT` / `_API_KEY` / `_DEPLOYMENT` / `_API_VERSION` | `None` / `None` / `None` / `2024-10-21` | AI & Vision | Recommended | Tier-1 corporate Azure OpenAI chat & vision settings |
 | `LOCAL_LLM_BASE_URL` / `_MODEL` / `_API_KEY` | `""` / `phi-4-mini` / `local` | AI Engine | Optional | Tier-2 offline OpenAI-compatible SLM endpoint (Microsoft Foundry Local) |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | `None` / `gemini-4-hydrogen` | AI & Vision | Optional | Tier-3 Gemini Interactions API key & model (alias `PLANIE_GEMINI_MODEL`) |
@@ -521,11 +523,12 @@ sequenceDiagram
 | `SHAREPOINT_CACHE_TTL_SECONDS` / `_RETRY_BASE_SECONDS` / `_MAX_RETRIES` | `300` / `0.5` / `4` | Benchmarks | No | Graph TTL cache and exponential retry controls |
 | `LOCAL_BENCHMARK_XLSX_PATH` | `""` | Benchmarks | Optional | Zero-IT path to synced OneDrive/local `.xlsx` benchmark workbook |
 | `OCR_MAX_PAGES` / `OCR_TEXT_DENSITY_THRESHOLD` / `TESSERACT_CMD` | `10` / `40` / `None` | Ingestion | No | Scanned PDF page cap, native text density cutoff, Windows Tesseract path |
-| `AUTH_MODE` | `hybrid` | Security | **Yes** (`entra`) | `local`, `entra`, or `hybrid` |
-| `AUTO_LOCAL_SESSION` | `true` | Security | **No** (`false` forced in `entra`) | Enables Zero-IT auto PM login + `Switch Role` menu when not `entra` |
+| `AUTH_MODE` | `hybrid` | Security | **Yes** (`entra`) | `local`, `entra` (fail-closed), or `hybrid` |
+| `AUTO_LOCAL_SESSION` | `false` | Security | **No** (`false` forced in `entra`) | Explicitly opt in (`true`) for Zero-IT local PM auto-login |
 | `ENTRA_TENANT_ID` / `_CLIENT_ID` / `_AUDIENCE` / `_API_SCOPE` / `_ROLE_MAP_JSON` | `None` / `None` / `None` / `None` / `"{}"` | Security | **Yes** (SSO) | Microsoft Entra ID RS256 verification and App Role/Group mapping |
 | `VITE_ENTRA_CLIENT_ID` / `_TENANT_ID` / `_API_SCOPE` | `""` | Frontend Build | **Yes** (SSO) | Build-time Vite MSAL config baked into production bundle |
 | `CORS_ALLOWED_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | Security | **Yes** | Comma-separated allowed origins |
+| `TRUSTED_PROXY_IPS` | `""` | Security | **Yes** (behind proxy) | Comma-separated reverse proxy IPs trusted for `X-Forwarded-For` rate limiting |
 | `MAX_UPLOAD_MB` / `MAX_UPLOAD_FILES` | `50.0` / `10` | Security | No | Per-file upload cap and max files per request |
 | `RATE_LIMIT_LOGIN_PER_MINUTE` / `RATE_LIMIT_CHAT_PER_MINUTE` | `10` / `30` | Security | No | Per-client sliding-window request limits |
 | `PIPELINE_STAGE_PACING_SECONDS` / `PIPELINE_SLA_SECONDS` | `0.5` / `300` | Pipeline | No | Stage UI pacing delay and 5-minute SLA threshold |
@@ -569,18 +572,21 @@ flowchart LR
 
 ### 8.2 Automated Verification Matrix (`backend/tests/` & Frontend Build)
 
-All checks below were executed directly against the repository (`47 passed in 81.59s` via `backend\.venv\Scripts\pytest.exe backend/tests -q`, and `tsc -b && vite build` exiting `0`):
+All checks below were executed directly against the repository (`62 passed in 32.09s` via `backend\.venv\Scripts\pytest.exe backend/tests -q` from repo root, `alembic heads` at `b8e5f1a3c2d9`, and `npx tsc --noEmit` + `tsc -b && vite build` exiting `0`):
 
 | Test / Build Target | Case Count | Architectural Subsystem Guarded |
 | :--- | :---: | :--- |
-| `backend/tests/test_ai_rbac_providers.py` | 2 | CM prompt cost stripping & `auto` LLM provider fallback chain |
-| `backend/tests/test_azure_openai_provider.py` | 2 | Azure OpenAI Tier-1 priority, CM prompt redaction, fallback to Gemini, and Azure Vision extraction |
+| `backend/tests/test_ai_rbac_providers.py` | 2 | CM prompt cost stripping & `auto` LLM provider fallback chain (`SEC05`) |
+| `backend/tests/test_app01_qa01_polish.py` | 3 | WBS optimistic locking (`409`), empty pilot `ai_sla_met=False`, polling stop & ErrorBoundary |
+| `backend/tests/test_azure_openai_provider.py` | 2 | Azure OpenAI Tier-1 priority, CM prompt redaction, and Azure Vision extraction |
 | `backend/tests/test_benchmark_importer.py` | 5 | 25-column template generation, atomic Excel merge/deduplication, `422` rejection preservation, Graph CSV round-trip, CLI |
 | `backend/tests/test_benchmark_ui_upload.py` | 2 | PM-only template download (`403` CM/Proc), UI `.xlsx` upload validation (`400`/`413`/`422`), live refresh & `AuditLog` |
 | `backend/tests/test_chat_resilience_and_local_llm.py` | 5 | Anti-HTTP-500 timeouts/SSL/429/500/bad-JSON fallback, Local SLM routing & `[B1–B3]` citations, CM redaction, fail-closed `AUTO_LOCAL_SESSION` & zero personal names |
 | `backend/tests/test_entra_security.py` | 2 | Entra RS256 JWKS verification, role mapping (`401`/`403`), `AUTH_MODE=entra` lockouts, CORS allowlist, security headers, `/login` `429` rate limit |
 | `backend/tests/test_estimation_and_ai.py` | 2 | Top-3 similarity benchmark calibration & deterministic engineering chatbot queries |
 | `backend/tests/test_file_parser_v2.py` | 3 | Scanned PDF `ocr_unavailable_fallback` vs. `vision_ai`, MSPDI `.xml` / `.xlsx` / `.dxf` / `.png` parsing, magic-byte & size (`400`/`413`) upload security |
+| `backend/tests/test_int01_schedule_intake.py` | 3 | CSV `Predecessors` preservation, `.xlsx` >2,000-row truncation notice, MSPDI links/milestone/calendar intake |
+| `backend/tests/test_int03_export_integrity.py` | 1 | MSPDI `.xml`, `.xlsx`, and `.pptx` export integrity & round-trip checks |
 | `backend/tests/test_local_excel_sync.py` | 2 | `LOCAL_BENCHMARK_XLSX_PATH` OneDrive Excel sync, `BENCHMARKS_SYNCED` audit, missing/malformed fallback to JSON |
 | `backend/tests/test_migrations_and_deploy.py` | 2 | Alembic `upgrade head` vs. SQLAlchemy `Base.metadata` zero drift (`[]`), `docker-compose.yml` & `.env.example` completeness |
 | `backend/tests/test_multifile_stress.py` | 2 | Multi-file bundle fusion (PDF + DXF + XLSX + XML), S-curve accuracy, 28-task WBS & Indonesian number edge cases |
@@ -591,7 +597,10 @@ All checks below were executed directly against the repository (`47 passed in 81
 | `backend/tests/test_rbac_and_review.py` | 1 | Role-based view mode filtering & assumption override recalculation (`approved -> draft` reset) |
 | `backend/tests/test_sample_presets.py` | 4 | Parametrized `commercial_tower` (28 tasks), `industrial_plant` (17 tasks), `mixed_use_complex` (20 tasks), invalid preset `400` |
 | `backend/tests/test_schedule_exports.py` | 1 | MSPDI `.xml` WBS serialization & styled `.xlsx` export with CM commercial redaction |
+| `backend/tests/test_sec05_inf06_hardening.py` | 5 | Public AI block (`chat`/`vision`), fail-closed auth defaults, trusted-proxy rate limit, formula-injection escaping, `.dockerignore`/CI |
+| `backend/tests/test_sec06_acl_and_redaction.py` | 2 | `project_members` ACL blocking unassigned users & CM redaction across `/status`, `/chat`, audit trail, snippets, and LLM guard |
 | `backend/tests/test_sharepoint_graph.py` | 4 | Local JSON fallback, Graph OAuth2 token cache / pagination / `429`+`5xx` retry / field mapping, 500 fallback, `/benchmarks/sync` RBAC |
 | `backend/tests/test_system_readiness.py` | 1 | 5-component readiness reporting, zero secret leakage, `/test-llm` RBAC |
 | `backend/tests/test_task_editor.py` | 1 | 4-stage pipeline milestones, SLA metric, 28-task WBS editor versioning, CM `403`, invalid `422`, `approved -> draft` reset |
+| `backend/tests/test_wp2_wbs_checker.py` | 1 | Read-only WBS checker (`WBS-R01`) 5 cases & mocked tool-call dispatch |
 | **Frontend Build (`frontend/`)** | `tsc -b && vite build` | Zero TypeScript errors; production Vite bundle (`dist/`) compiled cleanly |

@@ -65,7 +65,7 @@ In EPC and high-rise commercial/industrial contracting, early-stage tender plann
 | **Document & Drawing Parsing** | Text PDF & CSV schedule | Scanned PDF rasterization (`pypdfium2`), Multimodal Vision AI + Tesseract OCR fallback, `.dxf` CAD parser (`ezdxf`), `.xlsx` BOQ/schedule detection, MSPDI `.xml` | Direct BIM / Autodesk Construction Cloud (ACC) quantity take-off & IFC extraction |
 | **Benchmark Repository** | Static JSON file | Tri-mode sync: Live MS Graph SharePoint List + Zero-IT OneDrive/Local Excel (`LOCAL_BENCHMARK_XLSX_PATH`) + UI `.xlsx` template download & atomic upload | Automated closed-loop feedback from completed project actuals back into SharePoint |
 | **Schedule & Estimation** | Static phase summary | Versioned 28-task WBS `ProjectTask` editor, instant cross-module recalculation, 3 typology presets (`commercial_tower`, `industrial_plant`, `mixed_use_complex`) | Monte Carlo P50/P80 schedule & cost risk simulation |
-| **AI Review Assistant** | Single-provider LLM / rule engine | 4-tier Microsoft-first routing (`Azure OpenAI -> Microsoft Foundry Local SLM -> Gemini -> OpenAI -> Rule Engine`), strict anti-500 fallback, `[P/B/D]` citations, `cm` redaction | Multi-document RAG over corporate method statements & contract clauses |
+| **AI Review Assistant** | Single-provider LLM / rule engine | Microsoft-first routing (`Azure OpenAI -> Microsoft Foundry Local SLM -> Rule Engine`; public Gemini/OpenAI blocked per `SEC05`), strict anti-500 fallback, `[P/B/D]` citations, `cm` redaction across all LLM tiers | Multi-document RAG over corporate method statements & contract clauses |
 | **Outputs & Telemetry** | Basic 6-slide PPTX | Corporate 16:9 `.pptx` with multi-page WBS pagination, MSPDI `.xml`, styled `.xlsx`, Pilot KPI scorecard & CSV export | Live Power BI Executive Connector & automated tender portfolio analytics |
 
 ---
@@ -101,6 +101,7 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 | **Benchmark List (`GET /api/benchmarks`)** | Full fields | `unit_cost_usd_per_sqm` & `cost_distribution_pct` stripped | Full fields | `list_historical_benchmarks()` strips cost keys when `role == "cm"` |
 | **AI Genie Chat (`POST /chat`)** | Full context + `[P3]` cost citation | **Commercial keys recursively stripped; `[P3]` omitted** | Full context | `sanitize_context_for_role()` & `_strip_sensitive_recursive()` |
 | **Pilot Summary & CSV Export (`/api/pilot/*`)** | Allowed | **Blocked (HTTP `403`)** | **Blocked (HTTP `403`)** | `Depends(require_pm_user)` |
+| **Project-Level ACL (`project_members`)** | Owner or assigned member only | Owner or assigned member only | Owner or assigned member only | `ensure_project_access()` in `projects_router.py` (HTTP `403` for unassigned users) |
 
 ---
 
@@ -108,19 +109,19 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 
 ### `FR-01`: Authentication, Zero-IT Auto-Local Session & Fail-Closed Entra ID SSO
 
-- **Objective:** Support both frictionless Zero-IT local workstation operation (`AUTH_MODE=local|hybrid` with `AUTO_LOCAL_SESSION=true`) and strict enterprise Microsoft Entra ID SSO (`AUTH_MODE=entra`) for `@shimz.biz` accounts without code changes.
+- **Objective:** Support both frictionless Zero-IT local workstation operation (`AUTH_MODE=local|hybrid`; set `AUTO_LOCAL_SESSION=true` explicitly for local demos, defaults to `false` for security) and strict enterprise Microsoft Entra ID SSO (`AUTH_MODE=entra`) for `@shimz.biz` accounts without code changes.
 - **User Flow:**
   1. On app load, `AuthContext.tsx` calls `GET /api/auth/config` to inspect `auth_mode`, `local_login_enabled`, `demo_accounts_enabled`, `auto_local_session`, and `entra_enabled`.
   2. When `auto_local_session` is `true` (and no valid token is cached in `localStorage`), the SPA automatically logs in as the neutral `Project Manager` local account (`pm@shimizu-dx.com`) and displays the `Switch Role` menu in `Navbar.tsx`.
   3. Switching roles in `Navbar.tsx` invokes `POST /api/auth/login` for the selected role (`Project Manager`, `Construction Manager`, `Procurement Lead`), replacing the stored HS256 JWT with a real server-signed token scoped to that role.
   4. In Entra SSO mode (`AUTH_MODE=entra` or user-initiated SSO in `hybrid`), `entraAuth.ts` uses `@azure/msal-browser` (`loginRedirect`) to acquire an access token for `api://<ENTRA_CLIENT_ID>/access_as_user`, then exchanges it via `POST /api/auth/entra/session` (or sends the `RS256` Bearer token directly to protected endpoints).
 - **Business Rules:**
-  - **Fail-Closed Guarantee:** `GET /api/auth/config` forces `auto_local_session = false` whenever `AUTH_MODE=entra` (even if `ENTRA_TENANT_ID`/`ENTRA_CLIENT_ID` are missing and `effective_auth_mode` degrades).
+  - **Fail-Closed Guarantee:** `AUTH_MODE=entra` never silently falls back to `hybrid` even when `ENTRA_TENANT_ID`/`ENTRA_CLIENT_ID` are missing (`GET /api/system/readiness` reports `MISSING_CONFIG`, local login returns HTTP `403`, and `auto_local_session` is forced `false`).
   - When `effective_auth_mode == "entra"`, `GET /api/auth/demo-accounts` returns `[]`, `POST /api/auth/login` returns HTTP `403`, HS256 tokens with `prov != "entra"` are rejected (`401`), and `seed_demo_users()` is skipped.
   - Entra tokens are verified against Microsoft OpenID JWKS (`RS256`), audience (`ENTRA_AUDIENCE`, `api://<ENTRA_CLIENT_ID>`, or `<ENTRA_CLIENT_ID>`), and tenant issuer (`v2.0` or `sts.windows.net`). Roles/groups claims are mapped via `ENTRA_ROLE_MAP_JSON` using priority `pm > procurement > cm`; unmapped tokens receive HTTP `403`.
   - Neutral role titles (`Project Manager`, `Construction Manager`, `Procurement Lead`) are seeded and enforced; legacy personal names are scrubbed automatically in `seed_demo_users()`.
 - **Edge Cases & Fallbacks:**
-  - If `AUTH_MODE=entra` is set without `ENTRA_TENANT_ID`/`ENTRA_CLIENT_ID`, `effective_auth_mode` logs a warning and falls back to `hybrid` while keeping `auto_local_session=false`.
+  - If `AUTH_MODE=entra` is set without `ENTRA_TENANT_ID`/`ENTRA_CLIENT_ID`, local login stays strictly disabled (fail-closed) and `GET /api/system/readiness` flags `auth_mode` as `MISSING_CONFIG`.
   - `/api/auth/login` is rate-limited (`RATE_LIMIT_LOGIN_PER_MINUTE = 10`) returning HTTP `429` with `Retry-After`.
 - **Acceptance Criteria:**
   - Verified by `test_entra_oidc_session_provisioning_and_rbac`, `test_cors_security_headers_and_login_rate_limit`, and `test_auth_config_auto_local_session_fail_closed_for_entra` (including assertion that zero personal names appear in `/api/auth/demo-accounts`).
@@ -135,7 +136,7 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
   - **Upload Security (`validate_upload`):** Enforces extension allowlist, per-file size limit (`413`), total body size middleware (`MaxBodySizeMiddleware`), and magic-byte verification (`%PDF`, `PK\x03\x04` for `.xlsx`, PNG/JPEG headers, `<` for `.xml`, no NUL bytes for `.csv`, `AutoCAD Binary DXF` or `SECTION` for `.dxf`).
   - **Multi-Stage Extraction:**
     - Native PDFs (`chars/page >= OCR_TEXT_DENSITY_THRESHOLD` = `40`): extracted via `pdfplumber` / `pypdf` (`native_text`).
-    - Scanned PDFs & `.png`/`.jpg` drawings: rasterized via `pypdfium2` at `2.0x` scale (capped at `OCR_MAX_PAGES = 10`) and routed to Vision AI (`Azure OpenAI -> Gemini -> OpenAI`, `vision_ai`) -> local Tesseract OCR (`local_ocr`) -> graceful `ocr_unavailable_fallback`.
+    - Scanned PDFs & `.png`/`.jpg` drawings: rasterized via `pypdfium2` at `2.0x` scale (capped at `OCR_MAX_PAGES = 10`) and routed to Azure OpenAI Vision (`vision_ai`; public Gemini/OpenAI blocked per `SEC05`) -> local Tesseract OCR (`local_ocr`) -> graceful `ocr_unavailable_fallback`.
     - CAD `.dxf`: parsed via `ezdxf` (`TEXT`, `MTEXT`, `INSERT` block attributes, layers/blocks, `dxf_parser`).
     - Spreadsheets (`.xlsx`, `.csv`): auto-detected as schedule (`tabular_excel`) or non-schedule BOQ/area breakdown (`tabular_boq_xlsx`).
     - MS Project `.xml`: parsed safely via `defusedxml` (`mspdi_xml`), ignoring root/summary tasks (`UID=0` / `Summary=1`) and converting ISO-8601 `PT...` durations.
@@ -166,7 +167,7 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 - **User Flow:**
   1. After `POST /api/projects` returns `201 Created`, the UI navigates to `/projects/:projectId/processing` and polls `GET /api/projects/{projectId}/status` every `400 ms`.
   2. Stages progress sequentially: `PLAN` (25%) -> `GENERATE` (55%) -> `REVIEW` (82%) -> `LAUNCH` (100%) (or `FAILED` on unhandled error).
-  3. Upon `LAUNCH`, the user sees total `ai_generation_seconds` vs. `300s` SLA, per-stage elapsed timings, and three action controls: **Edit Schedule Tasks (WBS)** (PM only), **Quick Export Draft Deck (.pptx)**, and **Continue to Dashboard**, plus a persistent **Auto-continue** toggle (`localStorage`).
+  3. Upon `LAUNCH`, the user sees total `ai_generation_seconds` vs. `300s` SLA, per-stage elapsed timings, and three action controls: **Edit Schedule Tasks (WBS)** (PM only), **Quick Export Draft Deck (.pptx)**, and **Continue to Dashboard**, plus a persistent **Auto-continue** toggle (`localStorage`). Polling stops automatically once `is_ready` or `stage === "FAILED"`.
 - **Business Rules:**
   - `run_estimation_pipeline()` persists real `PipelineMilestone` records and `parsing_telemetry` to `project_runs` after each stage commit.
   - `sla_met` is evaluated server-side as `ai_generation_seconds < settings.PIPELINE_SLA_SECONDS`.
@@ -184,7 +185,8 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
   5. **Module 3 (`ManpowerChartCard.tsx`):** Stacked monthly workforce histogram toggleable between **By Trade** (`Formwork`, `Rebar`, `Concrete`, `MEP`, `Steel / Façade`) and **CSA vs. MEP**, plus cumulative man-months cards.
   6. **Module 4 (`CostCashFlowCard.tsx`):** Toggleable tabs for **Cost Donut** (5 cost divisions), **Cash Flow / Progress Claims** (monthly bar + cumulative curve, 5% retention), and **Lead Times** (long-lead PO deadlines & dynamic `as_of_month` status badges: `Scheduled`, `Action Required — Tender Award`, `PO Released / Fabrication`, `Delivered on Site`). In `cm` mode, renders **Field Execution & Operational Productivity** instead.
 - **Business Rules:**
-  - Saving tasks via `PATCH /api/projects/{id}/tasks` creates an immutable new `ProjectTask` version (`task_version += 1`), sets `schedule_source = "task_editor"`, recalculates S-curve, phase windows, equipment Gantt spans, manpower monthly envelope, cash flow, and KPIs, and writes a `TASKS_UPDATED` audit log.
+  - Saving tasks via `PATCH /api/projects/{id}/tasks` supports optimistic locking (`expected_version` -> HTTP `409` on stale version), creates an immutable new `ProjectTask` version (`task_version += 1`) preserving predecessors/milestone/calendar metadata, sets `schedule_source = "task_editor"`, recalculates S-curve, phase windows, equipment Gantt spans, manpower monthly envelope, cash flow, and KPIs, and writes a `TASKS_UPDATED` audit log.
+  - Read-only WBS validation is exposed via `GET /api/projects/{id}/wbs-check` (`backend/services/wbs_checker.py`, Rule `WBS-R01` missing predecessor; `WBS-R02` & `WBS-R03` backlog pending `AI01`).
 - **Acceptance Criteria:**
   - Verified by `test_task_editor.py`, `test_estimation_and_ai.py`, and `test_rbac_and_review.py`.
 
@@ -193,7 +195,7 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 - **Objective:** Enforce engineering accountability before client publication while enabling rapid draft iteration and seamless export to PowerPoint, MS Project, and Excel.
 - **User Flow:**
   1. PM opens `AssumptionsDrawer.tsx` to tune Tower Crane fleet override (`auto` or `1`–`6` in UI; `1`–`10` in API), Schedule Duration Buffer (`-20%` to `+30%` UI / `-25%` to `+40%` API), Cost Contingency (`0%` to `25%` UI / `0%` to `30%` API), and Manpower Productivity Factor (`0.80x` to `1.25x` UI / `0.70` to `1.35` API), saving via `PATCH /api/projects/{id}/assumptions`.
-  2. PM opens `HumanReviewModal.tsx`, verifies all 4 mandatory checklist items (`substructure_duration_verified`, `equipment_quantities_confirmed`, `manpower_histogram_checked`, `cost_contingency_reviewed`), enters reviewer name and sign-off notes, and submits `POST /api/projects/{id}/review`.
+  2. PM opens `HumanReviewModal.tsx`, individually verifies all 4 mandatory checklist items (`substructure_duration_verified`, `equipment_quantities_confirmed`, `manpower_histogram_checked`, `cost_contingency_reviewed`; no "Verify All" shortcut or pre-filled notes), enters reviewer name and explicit sign-off notes, and submits `POST /api/projects/{id}/review`.
   3. Once `review_status == "approved"`, **Export Final Deck (.pptx)** unlocks (`POST /api/projects/{id}/export-pptx` with `draft_preview=false`). At any time, authorized roles can download **Draft Preview (.pptx)**, **MS Project (.xml)** (`GET /export/mspdi-xml`), and **Excel (.xlsx)** (`GET /export/excel`).
 - **Business Rules:**
   - **Auto-Reset Governance:** Any modification via `PATCH /assumptions` or `PATCH /tasks` while `review_status == "approved"` automatically resets `review_status` to `"draft"` and logs `reset_review_to_draft: true` in `audit_logs`.
@@ -207,12 +209,12 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 - **Objective:** Provide an engineering-grounded Q&A assistant inside `AiChatDrawer.tsx` that explains equipment sizing, simulates schedule compression, drafts executive risk summaries, and never crashes or leaks commercial data.
 - **User Flow:**
   1. User opens `AiChatDrawer.tsx` (`GET /api/projects/{id}/chat`), views role-tailored `suggested_prompts`, and submits a question (`POST /api/projects/{id}/chat`).
-  2. Response displays provider badge (`Live Azure OpenAI`, `Local SLM (Foundry / Phi-4)`, `Live Gemini AI`, `Live OpenAI`, or `Local Rule Engine`), response `latency_ms`, formatted answer, and hoverable citation pills (`[P1–P3]`, `[B1–B3]`, `[D1–D2]`).
+  2. Response displays provider badge (`Live Azure OpenAI`, `Local SLM (Foundry / Phi-4)`, or `Local Rule Engine`), response `latency_ms`, formatted answer, and hoverable citation pills (`[P1–P3]`, `[B1–B3]`, `[D1–D2]`).
   3. PMs can probe live LLM connectivity via `Test LLM Connection` (`POST /api/system/test-llm`).
 - **Business Rules:**
-  - **4-Tier Microsoft-First Routing (`LLM_PROVIDER=auto`):** Evaluates providers in strict order: `azure_openai` -> `local_llm` (Microsoft Foundry Local / OpenAI-compatible) -> `gemini` -> `openai` -> `rule_engine`.
+  - **Microsoft-First Enterprise Routing (`LLM_PROVIDER=auto`, `SEC05`):** Evaluates providers in strict order: `azure_openai` -> `local_llm` (Microsoft Foundry Local / OpenAI-compatible) -> `rule_engine`. Public `gemini` and `openai` providers are blocked by enterprise security policy.
   - **Strict Anti-HTTP-500 Guarantee:** Timeouts (`LLM_TIMEOUT_SECONDS = 30.0`), connection/SSL errors, HTTP `429`/`5xx`, or malformed JSON responses are caught cleanly (and `ThreadPoolExecutor.shutdown(wait=False, cancel_futures=True)` prevents timeout hang), falling back to `_deterministic_engineering_reply()` with HTTP `200`, `fallback_used=True`, and an informative `fallback_notice` banner.
-  - **Server-Side RBAC Prompt Redaction:** Before invoking any LLM or rule engine in `cm` / `construction` mode, `sanitize_context_for_role()` removes `cost_module`, `procurement_module`, and recursively strips any key containing `cost`, `usd`, `margin`, `price`, `cash`, `claim`, or `budget`, omits `[P3]`, and replaces any `local_llm` response containing `$` with the redacted rule-engine summary.
+  - **Server-Side RBAC Prompt Redaction:** Before invoking any LLM or rule engine in `cm` / `construction` mode, `sanitize_context_for_role()` removes `cost_module`, `procurement_module`, and recursively strips any key containing `cost`, `usd`, `margin`, `price`, `cash`, `claim`, or `budget`, omits `[P3]`, and replaces any non-rule-engine LLM response containing `$` with the redacted rule-engine summary.
 - **Acceptance Criteria:**
   - Verified by `test_ai_rbac_providers.py`, `test_azure_openai_provider.py`, `test_chat_resilience_and_local_llm.py`, and `test_estimation_and_ai.py`.
 
@@ -235,7 +237,7 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 - **Objective:** Enable both 1-click Zero-IT Windows workstation launch and production Linux container deployment.
 - **User Flow:**
   - **Zero-IT Local (`scripts/start_planie.ps1`):** Auto-generates `backend/.env` with a cryptographically random 64-char hex `JWT_SECRET` if missing, runs `alembic upgrade head`, starts FastAPI (`:8000`) and Vite (`:5173`), waits for `/api/health`, and opens the browser. `scripts/reset_demo.ps1` safely backs up `planie.db` with a timestamp before recreating a clean seeded schema.
-  - **Enterprise Docker (`docker-compose.yml`):** Orchestrates `db` (`postgres:16-alpine` with persistent `planie_pg_data` volume), `backend` (multi-stage `python:3.12-slim` with `tesseract-ocr`, non-root user `planie`, automatic Alembic migration in `docker-entrypoint.sh`, multi-worker Uvicorn), and `frontend` (multi-stage `node:22-alpine` -> `nginx:1.27-alpine` serving static SPA + `/api/` reverse proxy on port `8080`).
+  - **Enterprise Docker (`docker-compose.yml`):** Orchestrates `db` (`postgres:16-alpine` with persistent `planie_pg_data` volume), `backend` (multi-stage `python:3.12-slim` with `tesseract-ocr`, non-root user `planie`, automatic Alembic migration in `docker-entrypoint.sh`, `WEB_CONCURRENCY=1` default for process-local rate limit/cache consistency), and `frontend` (multi-stage `node:22-alpine` -> `nginx:1.27-alpine` serving static SPA + `/api/` reverse proxy on port `8080`). `.dockerignore` excludes `.env`, `*.db`, `.venv`, `docs/`, and `.foundry/`.
 - **Acceptance Criteria:**
   - Verified by `test_migrations_and_deploy.py` (`compare_metadata` == `[]`, `docker-compose.yml` services, `.env.example` completeness, `.gitignore` `.env` check).
 
@@ -250,7 +252,7 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 | **NFR-03** | **Availability & Graceful Degradation** | Every external integration (SharePoint Graph, OneDrive Excel, Azure OpenAI, Local SLM, Gemini, OpenAI, Tesseract, Entra ID) must degrade gracefully to local deterministic operation without HTTP 500 crashes. | Hybrid Fallback Pattern across `sharepoint_provider.py`, `ai_engine.py`, `file_parser.py`, `config.py` |
 | **NFR-04** | **Auditability & Traceability** | All state-mutating actions (`PROJECT_CREATED`, `TASKS_UPDATED`, `ASSUMPTIONS_UPDATED`, `REVIEW_APPROVED`, `REVIEW_RETURNED_TO_DRAFT`, `PILOT_FEEDBACK_SUBMITTED`, `PPTX_EXPORTED`, `SCHEDULE_EXPORTED`, `BENCHMARKS_SYNCED`) must be persisted with user ID, user name, timestamp, and JSON details. | `audit_logs` table + `_record_audit()` + Dashboard Audit Trail feed |
 | **NFR-05** | **Data Privacy & Zero-Leakage AI** | Support 100% offline/on-premises inference (`local_llm` via Microsoft Foundry Local or `rule_engine`) so confidential tender drawings/specs never leave corporate workstations or tenant boundaries. | `LOCAL_LLM_BASE_URL` (localhost OpenAI-compatible runtime), Azure OpenAI corporate tenant priority, `store=False` on Gemini Interactions |
-| **NFR-06** | **Maintainability & Schema Governance** | All database schema changes must be managed via versioned Alembic migrations with SQLite batch-mode compatibility and PostgreSQL parity. | `backend/alembic/env.py`, revision `6813d1f86ba5`, `test_alembic_upgrade_matches_sqlalchemy_metadata` |
+| **NFR-06** | **Maintainability & Schema Governance** | All database schema changes must be managed via versioned Alembic migrations with SQLite batch-mode compatibility and PostgreSQL parity. | `backend/alembic/env.py`, revisions `6813d1f86ba5`, `a7c4e9b2d1f0`, `b8e5f1a3c2d9`, `test_alembic_upgrade_matches_sqlalchemy_metadata` |
 | **NFR-07** | **Browser & Viewport Compatibility** | Responsive engineering workspace optimized for modern Chromium/Edge desktop viewports (`1600×900` and `1920×1080`) with tabular numeric alignment (`tabular-nums`). | React 18 + Tailwind CSS (`max-w-[1440px]`, responsive grids, `Recharts`) |
 
 ---
@@ -280,6 +282,6 @@ Authorization is enforced server-side in `backend/auth.py` (`get_current_user`, 
 ### 6.3 Verification & Definition of Done Summary
 
 Release readiness for **PLANIE v2.0** is governed by continuous automated verification across:
-- **Backend Automated Suite (`backend/tests/`):** `47 passed` across 21 test modules covering RBAC, Entra RS256 OIDC, CORS/rate-limiting, upload magic-byte security, multi-format parsing, SharePoint Graph & OneDrive Excel sync, UI Excel upload validation, Azure OpenAI / Foundry Local SLM / Gemini / OpenAI / anti-500 fallback, 28-task WBS recalculation, `.pptx` bounds/pagination/CM-omission, MSPDI `.xml` & `.xlsx` exports, Pilot KPI telemetry, and Alembic-vs-SQLAlchemy schema parity.
+- **Backend Automated Suite (`backend/tests/`):** `62 passed` across 27 test modules covering RBAC, project-level ACL (`project_members`), Entra RS256 OIDC fail-closed auth, CORS/trusted-proxy rate-limiting, upload magic-byte & formula-injection security, multi-format parsing & MSPDI link/milestone/calendar preservation, SharePoint Graph & OneDrive Excel sync, UI Excel upload validation, Microsoft-first AI routing (`SEC05`: Azure OpenAI -> Foundry Local SLM -> Rule Engine; public Gemini/OpenAI blocked), 28-task WBS recalculation & optimistic locking (`409`), read-only WBS checker (`WBS-R01`), `.pptx` bounds/pagination/CM-omission, MSPDI `.xml` & `.xlsx` round-trip export integrity, Pilot KPI telemetry, and Alembic-vs-SQLAlchemy schema parity.
 - **Database Migration Integrity:** `alembic -c backend/alembic.ini upgrade head` produces zero schema drift (`compare_metadata == []`).
 - **Frontend Production Build:** `tsc -b && vite build` (`npm run build`) compiles cleanly with zero TypeScript errors.
