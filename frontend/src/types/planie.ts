@@ -54,6 +54,8 @@ export interface ProjectSummaryItem {
   target_duration_months: number;
   selected_mode: ViewModeType;
   review_status: "draft" | "approved";
+  is_archived?: boolean;
+  archived_at?: string | null;
   created_at: string;
 }
 
@@ -244,6 +246,11 @@ export interface ProjectDashboardResponse {
     actual_duration_months: number;
     similarity_pct: number;
     unit_cost_usd_per_sqm?: number;
+    match_quality?: "strong" | "moderate" | "weak";
+    is_weak_match?: boolean;
+    defaulted_fields?: string[];
+    has_defaulted_fields?: boolean;
+    provenance_status?: string;
   }[];
   sharepoint_source: {
     source: string;
