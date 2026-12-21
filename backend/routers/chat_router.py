@@ -128,6 +128,9 @@ def send_project_chat_message(
             project_context=dash.model_dump(),
             user_role=current_user.role,
             active_mode=dash.active_mode,
+            db=db,
+            current_user=current_user,
+            project_id=project_id,
         )
     except Exception as exc:
         err_cls = type(exc).__name__

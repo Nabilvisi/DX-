@@ -8,9 +8,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.models import ProjectRun, ProjectTask, User
-from backend.routers.projects_router import ensure_project_access
+from backend.routers.projects_router import _extract_parsed_calendars, ensure_project_access
 
 RULE_MISSING_PREDECESSOR = "WBS-R01"
+RULE_REQUIRED_MILESTONE = "WBS-R02"
+RULE_CALENDAR_ASSUMPTION = "WBS-R03"
 
 _START_ACTIVITY_KEYWORDS: tuple[str, ...] = (
     "mobilization",
@@ -22,13 +24,25 @@ _START_ACTIVITY_KEYWORDS: tuple[str, ...] = (
     "kick-off",
 )
 
+_MILESTONE_KEYWORDS: tuple[str, ...] = (
+    "milestone",
+    "top",
+    "handover",
+    "practical completion",
+    "commissioning",
+    "t&c",
+    "notice to proceed",
+    "ntp",
+)
+
 WBS_CHECK_TOOL_SCHEMA: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "check_wbs_draft",
         "description": (
-            "Read-only check of the selected WBS draft for proposed Rule WBS-R01 "
-            "(missing predecessor where expected). Never mutates drafts or baselines."
+            "Read-only check of the selected WBS draft for proposed Rules WBS-R01 "
+            "(missing predecessor), WBS-R02 (required milestone & zero-duration consistency), "
+            "and WBS-R03 (calendar assumption integrity). Never mutates drafts or baselines."
         ),
         "parameters": {
             "type": "object",
@@ -58,9 +72,16 @@ def _is_intentional_start_exception(task: dict[str, Any], min_start_week: int) -
     return any(kw in name_l for kw in _START_ACTIVITY_KEYWORDS)
 
 
+def _is_milestone_activity(task: dict[str, Any]) -> bool:
+    if bool(task.get("is_milestone")) or float(task.get("duration_weeks", 1.0)) == 0.0:
+        return True
+    name_l = str(task.get("task_name") or "").lower()
+    return any(kw in name_l for kw in _MILESTONE_KEYWORDS)
+
+
 def check_wbs_draft(db: Session, project_id: str, current_user: User) -> dict[str, Any]:
     """
-    Read-only WBS checker (AI02 local Rule 1: proposed missing-predecessor check).
+    Read-only WBS checker (AI01/AI02 Rules WBS-R01, WBS-R02, WBS-R03).
     Does NOT write to the database or mutate draft_version / baselines.
     """
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
@@ -81,11 +102,14 @@ def check_wbs_draft(db: Session, project_id: str, current_user: User) -> dict[st
         "review_status": proj.review_status,
         "schedule_source": proj.schedule_source,
         "rule_catalog_status": "proposed_pending_engineering_signoff",
-        "rules_evaluated": [RULE_MISSING_PREDECESSOR],
-        "backlog_rules": [
-            "WBS-R02: required_milestone (backlog — pending AI01 rules)",
-            "WBS-R03: calendar_assumption (backlog — pending AI01 rules)",
+        "rules_evaluated": [
+            RULE_MISSING_PREDECESSOR,
+            RULE_REQUIRED_MILESTONE,
+            RULE_CALENDAR_ASSUMPTION,
         ],
+        "backlog_rules": [],
+        "calendar_assessment": "not_evaluated",
+        "rule_notes": [],
         "findings": [],
         "unable_to_assess_reasons": [],
         "read_only": True,
@@ -122,6 +146,10 @@ def check_wbs_draft(db: Session, project_id: str, current_user: User) -> dict[st
                 "wbs_code": r.wbs_code,
                 "task_name": r.task_name,
                 "start_week": r.start_week,
+                "duration_weeks": float(r.duration_weeks),
+                "weight_pct": float(r.weight_pct),
+                "is_milestone": bool(r.is_milestone),
+                "calendar_name": (r.calendar_name or "").strip() or None,
                 "predecessors": preds,
             }
         )
@@ -139,6 +167,7 @@ def check_wbs_draft(db: Session, project_id: str, current_user: User) -> dict[st
     findings: list[dict[str, Any]] = []
     dangling_reasons: list[str] = []
 
+    # WBS-R01: Missing predecessor check (with intentional start/mobilization exceptions)
     for t in parsed_tasks:
         preds = t["predecessors"]
         for p in preds:
@@ -162,6 +191,93 @@ def check_wbs_draft(db: Session, project_id: str, current_user: User) -> dict[st
                 }
             )
 
+    # WBS-R02: Required milestone & zero-duration consistency check
+    has_any_milestone = any(_is_milestone_activity(t) for t in parsed_tasks)
+    if len(parsed_tasks) >= 5 and not has_any_milestone:
+        findings.append(
+            {
+                "rule_id": RULE_REQUIRED_MILESTONE,
+                "activity_id": "PROJECT",
+                "task_name": proj.title,
+                "severity": "warning",
+                "explanation": (
+                    f"Schedule contains {len(parsed_tasks)} activities without a completion/handover "
+                    "milestone (e.g. TOP Handover or Practical Completion)."
+                ),
+            }
+        )
+    for t in parsed_tasks:
+        if t["is_milestone"] and (t["duration_weeks"] > 0.0 or t["weight_pct"] > 0.0):
+            findings.append(
+                {
+                    "rule_id": RULE_REQUIRED_MILESTONE,
+                    "activity_id": t["wbs_code"],
+                    "task_name": t["task_name"],
+                    "severity": "warning",
+                    "explanation": (
+                        f"Milestone '{t['wbs_code']}' ({t['task_name']}) has non-zero duration "
+                        f"({t['duration_weeks']}w) or weight ({t['weight_pct']}%); milestones should be 0w / 0%."
+                    ),
+                }
+            )
+
+    # WBS-R03: Calendar assumption & consistency check
+    parsed_calendars = _extract_parsed_calendars(proj)
+    known_calendars = {
+        str(c.get("name") or "").strip().lower(): str(c.get("name") or "").strip()
+        for c in parsed_calendars
+        if str(c.get("name") or "").strip()
+    }
+    tasks_with_cal = [t for t in parsed_tasks if t["calendar_name"]]
+    if tasks_with_cal or known_calendars:
+        base_payload["calendar_assessment"] = "evaluated"
+        for cal in parsed_calendars:
+            cal_name = str(cal.get("name") or "").strip() or "Unnamed Calendar"
+            wk_days = cal.get("working_days")
+            if isinstance(wk_days, list) and len(wk_days) == 0:
+                findings.append(
+                    {
+                        "rule_id": RULE_CALENDAR_ASSUMPTION,
+                        "activity_id": "CALENDAR",
+                        "task_name": cal_name,
+                        "severity": "warning",
+                        "explanation": f"Project calendar '{cal_name}' defines 0 working days per week.",
+                    }
+                )
+        for t in parsed_tasks:
+            cname = t["calendar_name"]
+            if cname and known_calendars and cname.lower() not in known_calendars:
+                findings.append(
+                    {
+                        "rule_id": RULE_CALENDAR_ASSUMPTION,
+                        "activity_id": t["wbs_code"],
+                        "task_name": t["task_name"],
+                        "severity": "warning",
+                        "explanation": (
+                            f"Activity '{t['wbs_code']}' ({t['task_name']}) references unknown calendar "
+                            f"'{cname}' not present in parsed project calendars."
+                        ),
+                    }
+                )
+            elif not cname and tasks_with_cal:
+                findings.append(
+                    {
+                        "rule_id": RULE_CALENDAR_ASSUMPTION,
+                        "activity_id": t["wbs_code"],
+                        "task_name": t["task_name"],
+                        "severity": "warning",
+                        "explanation": (
+                            f"Activity '{t['wbs_code']}' ({t['task_name']}) has no calendar assignment "
+                            "while other tasks specify explicit project calendars."
+                        ),
+                    }
+                )
+    else:
+        base_payload["calendar_assessment"] = "skipped_no_calendar_metadata"
+        base_payload["rule_notes"].append(
+            "WBS-R03 skipped: uploaded schedule does not carry calendar metadata."
+        )
+
     base_payload["findings"] = findings
     if dangling_reasons:
         base_payload["assessment_status"] = "unable_to_assess"
@@ -179,8 +295,9 @@ def dispatch_wbs_tool_call(
     raw_arguments: str | dict[str, Any],
     db: Session,
     current_user: User,
+    expected_project_id: str | None = None,
 ) -> dict[str, Any]:
-    """Validate structured tool call and execute read-only check_wbs_draft (mocked local dispatch)."""
+    """Validate structured tool call and execute read-only check_wbs_draft."""
     if tool_name != "check_wbs_draft":
         raise HTTPException(status_code=400, detail=f"Unsupported tool call '{tool_name}'.")
 
@@ -193,6 +310,12 @@ def dispatch_wbs_tool_call(
         arg_obj = raw_arguments
 
     validated = WbsCheckToolArgs.model_validate(arg_obj)
+    if expected_project_id is not None and validated.project_id != expected_project_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Tool call project_id does not match the active authorized project scope.",
+        )
+
     result = check_wbs_draft(db=db, project_id=validated.project_id, current_user=current_user)
 
     if result["assessment_status"] == "unable_to_assess":
@@ -204,7 +327,7 @@ def dispatch_wbs_tool_call(
         ]
         summary = "\n".join(lines)
     else:
-        summary = "No missing-predecessor findings under WBS-R01."
+        summary = "No findings under WBS-R01, WBS-R02, or WBS-R03."
 
     display_text = (
         f"[Mocked, local only] Read-only WBS check (draft v{result['draft_version']}, "

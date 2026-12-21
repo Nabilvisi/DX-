@@ -33,6 +33,31 @@ WORK_PACKAGE_COLORS: dict[str, str] = {
     "MEP": "#7C3AED",
 }
 
+# ENG02 centralized empirical engineering calibration constants & typology guardrails.
+# Pending formal Planning/Engineering calibration sign-off; defaults preserve validated pilot baselines.
+CALIBRATION_DEFAULTS: dict[str, Any] = {
+    "min_gfa_sqm": 1_000.0,
+    "min_duration_months": 6,
+    "min_equipment_gfa_ratio_sqm": 15_000.0,
+    "tower_crane_delta_usd": 320_000.0,
+    "acceleration_cost_slope": 0.35,
+    "labor_prod_fixed_share": 0.72,
+    "labor_prod_variable_share": 0.28,
+    "manpower_duration_exponent": 0.72,
+    "supervision_staff_ratio": 0.145,
+    "site_office_sqm_per_staff": 9.5,
+    "site_office_base_sqm": 80.0,
+    "worker_welfare_sqm_per_worker": 1.4,
+    "laydown_gfa_ratio": 0.015,
+    "laydown_min_sqm": 450.0,
+    "laydown_max_sqm": 2_200.0,
+    "concrete_intensity_m3_per_sqm": 0.42,
+    "crane_hook_hours_per_month": 240,
+    "safe_manhours_per_man_month": 210,
+    "progress_retention_pct": 5.0,
+    "default_as_of_fraction": 0.46,
+}
+
 
 def _month_labels(start_iso: str | None, count: int) -> list[dict[str, Any]]:
     try:
@@ -209,8 +234,9 @@ def generate_project_estimation(
     assumptions: AssumptionsModel,
     schedule_tasks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    safe_gfa = max(1000.0, float(gfa_sqm))
-    base_dur = max(6, int(target_duration_months))
+    safe_gfa = max(float(CALIBRATION_DEFAULTS["min_gfa_sqm"]), float(gfa_sqm))
+    min_dur = int(CALIBRATION_DEFAULTS["min_duration_months"])
+    base_dur = max(min_dur, int(target_duration_months))
 
     has_custom_tasks = bool(schedule_tasks)
     if has_custom_tasks and schedule_tasks:
@@ -218,10 +244,10 @@ def generate_project_estimation(
             1.0,
             max(float(t["start_week"]) + float(t["duration_weeks"]) - 1.0 for t in schedule_tasks),
         )
-        effective_dur = max(6, round((span_weeks / 4.345) * (1.0 + assumptions.duration_buffer_pct / 100.0)))
+        effective_dur = max(min_dur, round((span_weeks / 4.345) * (1.0 + assumptions.duration_buffer_pct / 100.0)))
     else:
         span_weeks = float(base_dur * 4)
-        effective_dur = max(6, round(base_dur * (1.0 + assumptions.duration_buffer_pct / 100.0)))
+        effective_dur = max(min_dur, round(base_dur * (1.0 + assumptions.duration_buffer_pct / 100.0)))
 
     total_weeks = effective_dur * 4
 
@@ -242,14 +268,18 @@ def generate_project_estimation(
     # 1. Cost & Contingency Calculation
     base_unit_cost = w_avg(lambda b: b.get("unit_cost_usd_per_sqm", 780.0))
     compression_ratio = max(0.0, -assumptions.duration_buffer_pct / 100.0)
-    acceleration_factor = 1.0 + (compression_ratio * 0.35)
+    acceleration_factor = 1.0 + (compression_ratio * float(CALIBRATION_DEFAULTS["acceleration_cost_slope"]))
     contingency_delta_factor = (1.0 + assumptions.cost_contingency_pct / 100.0) / 1.10
-    labor_prod_cost_factor = 0.72 + 0.28 * (1.0 / max(0.7, assumptions.manpower_productivity_factor))
+    labor_prod_cost_factor = (
+        float(CALIBRATION_DEFAULTS["labor_prod_fixed_share"])
+        + float(CALIBRATION_DEFAULTS["labor_prod_variable_share"]) * (1.0 / max(0.7, assumptions.manpower_productivity_factor))
+    )
 
-    weighted_sqm_per_tc = max(15000.0, w_avg(lambda b: b["equipment_ratios"]["sqm_per_tower_crane"]))
+    min_equip_ratio = float(CALIBRATION_DEFAULTS["min_equipment_gfa_ratio_sqm"])
+    weighted_sqm_per_tc = max(min_equip_ratio, w_avg(lambda b: b["equipment_ratios"]["sqm_per_tower_crane"]))
     recommended_tc = max(1, round(safe_gfa / weighted_sqm_per_tc))
     active_tc = assumptions.tower_cranes_override if assumptions.tower_cranes_override is not None else recommended_tc
-    tc_cost_delta_usd = (active_tc - recommended_tc) * 320_000.0
+    tc_cost_delta_usd = (active_tc - recommended_tc) * float(CALIBRATION_DEFAULTS["tower_crane_delta_usd"])
 
     adjusted_unit_cost = base_unit_cost * acceleration_factor * contingency_delta_factor * labor_prod_cost_factor
     total_cost_usd = max(500_000.0, safe_gfa * adjusted_unit_cost + tc_cost_delta_usd)
@@ -282,6 +312,10 @@ def generate_project_estimation(
         )
 
     # 2. Schedule & S-Curve Model
+    default_as_of = min(
+        effective_dur,
+        max(1, round(effective_dur * float(CALIBRATION_DEFAULTS["default_as_of_fraction"]))),
+    )
     earned_progress_pct: float | None = None
     if has_custom_tasks and schedule_tasks:
         total_task_w = sum(max(0.0, float(t["weight_pct"])) for t in schedule_tasks) or 1.0
@@ -305,14 +339,38 @@ def generate_project_estimation(
     else:
         planned_curve = _logistic_scurve(effective_dur, steepness=9.0, midpoint=0.50)
 
+    has_reported_progress = bool(
+        has_custom_tasks and earned_progress_pct is not None and earned_progress_pct > 0.0
+    )
     projected_curve: list[float] = []
-    for idx, p_val in enumerate(planned_curve, start=1):
-        t = idx / effective_dur
-        lag = 1.25 * math.sin(math.pi * t)
-        proj_val = max(0.0, min(100.0, round(p_val - lag, 1)))
-        if idx == effective_dur:
-            proj_val = 100.0
-        projected_curve.append(proj_val)
+    if has_reported_progress and earned_progress_pct is not None:
+        anchor_idx = default_as_of - 1
+        p_anchor = float(planned_curve[anchor_idx])
+        rem_planned_span = max(1e-6, 100.0 - p_anchor)
+        rem_earned_span = max(0.0, 100.0 - earned_progress_pct)
+        prev_val = 0.0
+        for idx, p_val in enumerate(planned_curve, start=1):
+            if idx < default_as_of:
+                if p_anchor > 1e-6:
+                    raw_val = float(p_val) * (earned_progress_pct / p_anchor)
+                else:
+                    raw_val = earned_progress_pct * (idx / max(1, default_as_of))
+                proj_val = round(min(100.0, max(prev_val, raw_val)), 1)
+            elif idx == default_as_of:
+                proj_val = round(min(100.0, max(prev_val, earned_progress_pct)), 1)
+            elif idx == effective_dur:
+                proj_val = 100.0
+            else:
+                frac = max(0.0, min(1.0, (float(p_val) - p_anchor) / rem_planned_span))
+                proj_val = round(min(100.0, max(prev_val, earned_progress_pct + rem_earned_span * frac)), 1)
+            prev_val = proj_val
+            projected_curve.append(proj_val)
+        scurve_mode = "earned_progress_anchored"
+    else:
+        for idx, p_val in enumerate(planned_curve, start=1):
+            proj_val = 100.0 if idx == effective_dur else round(float(p_val), 1)
+            projected_curve.append(proj_val)
+        scurve_mode = "planned_baseline_no_synthetic_lag"
 
     scurve_points: list[dict[str, Any]] = []
     prev_p = 0.0
@@ -426,8 +484,8 @@ def generate_project_estimation(
         ]
 
     # 3. Equipment Schedule & Site Office Logistics
-    ph_count = max(1, round(safe_gfa / max(15000.0, w_avg(lambda b: b["equipment_ratios"]["sqm_per_passenger_hoist"]))))
-    cp_count = max(1, round(safe_gfa / max(15000.0, w_avg(lambda b: b["equipment_ratios"]["sqm_per_concrete_pump"]))))
+    ph_count = max(1, round(safe_gfa / max(min_equip_ratio, w_avg(lambda b: b["equipment_ratios"]["sqm_per_passenger_hoist"]))))
+    cp_count = max(1, round(safe_gfa / max(min_equip_ratio, w_avg(lambda b: b["equipment_ratios"]["sqm_per_concrete_pump"]))))
     ex_count = max(1, round((safe_gfa / 20000.0) * w_avg(lambda b: b["equipment_ratios"]["excavators_per_20k_sqm"])))
     mc_count = max(1, round(w_avg(lambda b: b["equipment_ratios"]["mobile_cranes_base"])))
 
@@ -527,7 +585,7 @@ def generate_project_estimation(
 
     # 4. Manpower Histogram (CSA vs MEP & 5-Trade Breakdown)
     base_peak_per_10k = w_avg(lambda b: b["manpower_benchmarks"]["peak_workers_per_10k_sqm"])
-    duration_intensity = (base_dur / max(6, effective_dur)) ** 0.72
+    duration_intensity = (base_dur / max(min_dur, effective_dur)) ** float(CALIBRATION_DEFAULTS["manpower_duration_exponent"])
     prod_multiplier = 1.0 / max(0.70, assumptions.manpower_productivity_factor)
     target_peak_workers = max(25, round((safe_gfa / 10000.0) * base_peak_per_10k * duration_intensity * prod_multiplier))
 
@@ -611,12 +669,36 @@ def generate_project_estimation(
             }
         )
 
-    supervision_staff = max(8, round(peak_workers_actual * 0.145))
-    site_office_sqm = int(round((supervision_staff * 9.5 + 80.0) / 10.0) * 10)
-    worker_welfare_sqm = int(round((peak_workers_actual * 1.4) / 10.0) * 10)
-    laydown_area_sqm = int(round(min(2200.0, max(450.0, safe_gfa * 0.015)) / 10.0) * 10)
+    supervision_staff = max(8, round(peak_workers_actual * float(CALIBRATION_DEFAULTS["supervision_staff_ratio"])))
+    site_office_sqm = int(
+        round(
+            (
+                supervision_staff * float(CALIBRATION_DEFAULTS["site_office_sqm_per_staff"])
+                + float(CALIBRATION_DEFAULTS["site_office_base_sqm"])
+            )
+            / 10.0
+        )
+        * 10
+    )
+    worker_welfare_sqm = int(
+        round((peak_workers_actual * float(CALIBRATION_DEFAULTS["worker_welfare_sqm_per_worker"])) / 10.0) * 10
+    )
+    laydown_area_sqm = int(
+        round(
+            min(
+                float(CALIBRATION_DEFAULTS["laydown_max_sqm"]),
+                max(
+                    float(CALIBRATION_DEFAULTS["laydown_min_sqm"]),
+                    safe_gfa * float(CALIBRATION_DEFAULTS["laydown_gfa_ratio"]),
+                ),
+            )
+            / 10.0
+        )
+        * 10
+    )
 
     # 5. Monthly Cash Flow & Progress Claims
+    retention_factor = 1.0 - (float(CALIBRATION_DEFAULTS["progress_retention_pct"]) / 100.0)
     cash_flow_monthly: list[dict[str, Any]] = []
     cum_cash = 0.0
     cum_claim = 0.0
@@ -624,7 +706,7 @@ def generate_project_estimation(
     for pt in scurve_points:
         m_out = total_millions * (pt["monthly_planned_pct"] / 100.0)
         cum_cash += m_out
-        m_claim = m_out * 0.95 if pt["month_index"] < effective_dur else (total_millions - cum_claim)
+        m_claim = m_out * retention_factor if pt["month_index"] < effective_dur else (total_millions - cum_claim)
         cum_claim += m_claim
         cash_flow_monthly.append(
             {
@@ -640,7 +722,7 @@ def generate_project_estimation(
 
     # 6. Long-Lead Procurement Schedule
     top_bench = matched_benchmarks[0] if matched_benchmarks else {}
-    bench_dur = max(6, int(top_bench.get("actual_duration_months", effective_dur)))
+    bench_dur = max(min_dur, int(top_bench.get("actual_duration_months", effective_dur)))
     raw_proc = top_bench.get("procurement_lead_times_weeks", [])
     procurement_items: list[dict[str, Any]] = []
     for item in raw_proc:
@@ -659,14 +741,25 @@ def generate_project_estimation(
             }
         )
 
-    default_as_of = min(effective_dur, max(1, round(effective_dur * 0.46)))
-
     result: dict[str, Any] = {
         "project_type_label": PROJECT_TYPE_LABELS.get(project_type, "Commercial Construction"),
         "project_start_date": start_iso,
         "effective_duration_months": effective_dur,
         "total_weeks": total_weeks,
         "default_as_of_month": default_as_of,
+        "has_reported_progress": has_reported_progress,
+        "calibration_metadata": {
+            "status": "pending_engineering_signoff",
+            "scurve_mode": scurve_mode,
+            "earned_progress_applied": has_reported_progress,
+            "typology": project_type,
+            "typology_bounds": {
+                "min_gfa_sqm": CALIBRATION_DEFAULTS["min_gfa_sqm"],
+                "min_duration_months": CALIBRATION_DEFAULTS["min_duration_months"],
+                "min_equipment_gfa_ratio_sqm": CALIBRATION_DEFAULTS["min_equipment_gfa_ratio_sqm"],
+            },
+            "parameters": dict(CALIBRATION_DEFAULTS),
+        },
         "available_months": months_meta,
         "scurve_points": scurve_points,
         "phases_timeline": phases_timeline,
@@ -729,20 +822,22 @@ def evaluate_estimation_snapshot(
     active_month = max(1, min(eff_dur, as_of_month or int(est["default_as_of_month"])))
     months_meta = est["available_months"]
     today_meta = months_meta[active_month - 1]
+    has_reported = bool(est.get("has_reported_progress")) and est.get("earned_progress_pct") is not None
 
     scurve_series: list[dict[str, Any]] = []
     for pt in est["scurve_points"]:
         m_idx = int(pt["month_index"])
         row = dict(pt)
-        row["actual_pct"] = pt["projected_pct"] if m_idx <= active_month else None
+        if has_reported:
+            row["actual_pct"] = pt["projected_pct"] if m_idx <= active_month else None
+        else:
+            row["actual_pct"] = None
         scurve_series.append(row)
 
     current_pt = scurve_series[active_month - 1]
     overall_progress_pct = round(float(current_pt["projected_pct"]))
     pct_diff = float(current_pt["projected_pct"]) - float(current_pt["planned_pct"])
     schedule_variance_days = round((pct_diff / 100.0) * (eff_dur * 30.4) * 0.35)
-    if schedule_variance_days == 0 and pct_diff < -0.3:
-        schedule_variance_days = -3
 
     t_now = active_month / max(1, eff_dur)
     work_packages: list[dict[str, Any]] = []
@@ -808,9 +903,11 @@ def evaluate_estimation_snapshot(
     tc_item = equip_mod["items"][0]
     construction_ops_module = {
         "typical_slab_cycle_days": round(max(4.0, min(8.0, 5.0 * (24.0 / max(12, eff_dur)))), 1),
-        "monthly_concrete_target_m3": round((gfa_sqm * 0.42) / max(6, eff_dur * 0.65)),
-        "crane_hook_hours_per_month": tc_item["quantity"] * 240,
-        "safe_manhours_target": man_mod["total_man_months"] * 210,
+        "monthly_concrete_target_m3": round(
+            (gfa_sqm * float(CALIBRATION_DEFAULTS["concrete_intensity_m3_per_sqm"])) / max(6, eff_dur * 0.65)
+        ),
+        "crane_hook_hours_per_month": tc_item["quantity"] * int(CALIBRATION_DEFAULTS["crane_hook_hours_per_month"]),
+        "safe_manhours_target": man_mod["total_man_months"] * int(CALIBRATION_DEFAULTS["safe_manhours_per_man_month"]),
         "field_priorities": [
             f"Maintain {tc_item['quantity']}x Tower Crane hook allocation ({tc_item['utilization_pct']}% utilization) between Core Jumpform and Rebar cages.",
             f"Operate {equip_mod['site_logistics']['recommended_site_office_sqm']} m² Site Office & {equip_mod['site_logistics']['worker_welfare_canteen_sqm']} m² welfare zone for {man_mod['peak_workers']} peak workforce.",
@@ -828,7 +925,7 @@ def evaluate_estimation_snapshot(
         "procurement_module": {
             "lead_time_schedule": proc_enriched,
             "progress_claims_monthly": cost_mod["cash_flow_monthly"],
-            "retention_pct": 5.0,
+            "retention_pct": float(CALIBRATION_DEFAULTS["progress_retention_pct"]),
         },
         "construction_ops_module": construction_ops_module,
     }
