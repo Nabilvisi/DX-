@@ -23,6 +23,7 @@ export const PilotFeedbackModal: React.FC<Props> = ({
   const [accuracy, setAccuracy] = useState<number>(5);
   const [usability, setUsability] = useState<number>(5);
   const [costVariance, setCostVariance] = useState<string>("4.5");
+  const [baselineManualHours, setBaselineManualHours] = useState<string>("");
   const [comments, setComments] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,9 +35,15 @@ export const PilotFeedbackModal: React.FC<Props> = ({
     data.human_review_seconds !== null && data.human_review_seconds !== undefined
       ? Math.max(1, Math.round(data.human_review_seconds / 60))
       : 15;
+  const reviewReadyMins = Math.round((aiSeconds / 60 + reviewMins) * 10) / 10;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedBaseline = Number(baselineManualHours);
+    if (!Number.isFinite(parsedBaseline) || parsedBaseline < 1 || parsedBaseline > 1000) {
+      setError("Please enter the actual measured manual baseline hours (1–1000h).");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -45,7 +52,7 @@ export const PilotFeedbackModal: React.FC<Props> = ({
         reviewer_role: reviewerRole,
         accuracy_score_1_to_5: accuracy,
         usability_score_1_to_5: usability,
-        baseline_manual_hours: 56.0,
+        baseline_manual_hours: parsedBaseline,
         estimated_cost_variance_pct: costVariance.trim() ? Number(costVariance) : null,
         comments,
       });
@@ -67,7 +74,7 @@ export const PilotFeedbackModal: React.FC<Props> = ({
             <div>
               <h3 className="text-base font-bold">Pilot &amp; IED Evaluation Feedback</h3>
               <p className="text-xs text-slate-300">
-                Shimizu Engineering Pilot Telemetry (Time Saving &amp; IED Usability Tracking)
+                Shimizu Engineering Pilot Telemetry (First-Output vs. Review-Ready Draft)
               </p>
             </div>
           </div>
@@ -83,17 +90,34 @@ export const PilotFeedbackModal: React.FC<Props> = ({
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
             <div>
-              <div className="text-slate-500">Tracked AI Runtime</div>
+              <div className="text-slate-500">Time to First Output (AI)</div>
               <div className="text-sm font-extrabold text-teal-700 tabular-nums">
                 {aiSeconds.toFixed(2)}s
               </div>
             </div>
             <div>
-              <div className="text-slate-500">Tracked Human Review</div>
+              <div className="text-slate-500">Time to Review-Ready Draft</div>
               <div className="text-sm font-extrabold text-navy-900 tabular-nums">
-                {reviewMins} min (vs 56h baseline)
+                {reviewReadyMins} min ({reviewMins}m review)
               </div>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Measured Manual Baseline (hours)
+            </label>
+            <input
+              type="number"
+              required
+              min={1}
+              max={1000}
+              step="0.5"
+              value={baselineManualHours}
+              onChange={(e) => setBaselineManualHours(e.target.value)}
+              placeholder="Enter actual manual tender effort hours (e.g. 40)"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs tabular-nums"
+            />
           </div>
 
           {error && (

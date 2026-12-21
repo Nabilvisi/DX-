@@ -203,6 +203,7 @@ class BenchmarkRowInput(BaseModel):
         return self
 
     def to_canonical_dict(self, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+        defaulted_fields: list[str] = []
         gfa = float(self.gfa_sqm)
         tc_sqm = (
             round(float(self.sqm_per_tower_crane), 1)
@@ -210,21 +211,26 @@ class BenchmarkRowInput(BaseModel):
             else round(gfa / float(self.tower_cranes or 1.0), 1)
         )
         base_ratios = dict((existing or {}).get("equipment_ratios") or {})
-        sqm_per_hoist = (
-            round(gfa / float(self.passenger_hoists), 1)
-            if self.passenger_hoists and self.passenger_hoists > 0
-            else float(base_ratios.get("sqm_per_passenger_hoist", 32000))
-        )
-        sqm_per_pump = (
-            round(gfa / float(self.concrete_pumps), 1)
-            if self.concrete_pumps and self.concrete_pumps > 0
-            else float(base_ratios.get("sqm_per_concrete_pump", 30000))
-        )
-        exc_per_20k = (
-            round(float(self.excavators) / (gfa / 20000.0), 2)
-            if self.excavators is not None
-            else float(base_ratios.get("excavators_per_20k_sqm", 1.0))
-        )
+        if self.passenger_hoists and self.passenger_hoists > 0:
+            sqm_per_hoist = round(gfa / float(self.passenger_hoists), 1)
+        else:
+            sqm_per_hoist = float(base_ratios.get("sqm_per_passenger_hoist", 32000))
+            if "sqm_per_passenger_hoist" not in base_ratios:
+                defaulted_fields.append("equipment_ratios.sqm_per_passenger_hoist")
+
+        if self.concrete_pumps and self.concrete_pumps > 0:
+            sqm_per_pump = round(gfa / float(self.concrete_pumps), 1)
+        else:
+            sqm_per_pump = float(base_ratios.get("sqm_per_concrete_pump", 30000))
+            if "sqm_per_concrete_pump" not in base_ratios:
+                defaulted_fields.append("equipment_ratios.sqm_per_concrete_pump")
+
+        if self.excavators is not None:
+            exc_per_20k = round(float(self.excavators) / (gfa / 20000.0), 2)
+        else:
+            exc_per_20k = float(base_ratios.get("excavators_per_20k_sqm", 1.0))
+            if "excavators_per_20k_sqm" not in base_ratios:
+                defaulted_fields.append("equipment_ratios.excavators_per_20k_sqm")
 
         total_peak = float(self.peak_csa_workers + self.peak_mep_workers)
         peak_per_10k = round(total_peak / (gfa / 10000.0), 2)
@@ -240,20 +246,42 @@ class BenchmarkRowInput(BaseModel):
                 "preliminary_overheads": round(float(self.preliminary_overheads_cost_pct or 0.0), 1),
             }
         else:
-            cost_dist = dict(
-                (existing or {}).get("cost_distribution_pct")
-                or DEFAULT_COST_DIST_BY_TYPE.get(self.project_type, DEFAULT_COST_DIST_BY_TYPE["high_rise_commercial"])
-            )
+            if (existing or {}).get("cost_distribution_pct"):
+                cost_dist = dict((existing or {})["cost_distribution_pct"])
+            else:
+                cost_dist = dict(
+                    DEFAULT_COST_DIST_BY_TYPE.get(self.project_type, DEFAULT_COST_DIST_BY_TYPE["high_rise_commercial"])
+                )
+                defaulted_fields.append("cost_distribution_pct")
 
-        trade_shares = dict(
-            ((existing or {}).get("manpower_benchmarks") or {}).get("trade_shares_pct")
-            or DEFAULT_TRADE_SHARES_BY_TYPE.get(self.project_type, DEFAULT_TRADE_SHARES_BY_TYPE["high_rise_commercial"])
-        )
-        phase_windows = dict(
-            (existing or {}).get("phase_windows_norm")
-            or DEFAULT_PHASE_WINDOWS_BY_TYPE.get(self.project_type, DEFAULT_PHASE_WINDOWS_BY_TYPE["high_rise_commercial"])
-        )
+        existing_trade_shares = ((existing or {}).get("manpower_benchmarks") or {}).get("trade_shares_pct")
+        if existing_trade_shares:
+            trade_shares = dict(existing_trade_shares)
+        else:
+            trade_shares = dict(
+                DEFAULT_TRADE_SHARES_BY_TYPE.get(self.project_type, DEFAULT_TRADE_SHARES_BY_TYPE["high_rise_commercial"])
+            )
+            defaulted_fields.append("manpower_benchmarks.trade_shares_pct")
+
+        existing_phase_windows = (existing or {}).get("phase_windows_norm")
+        if existing_phase_windows:
+            phase_windows = dict(existing_phase_windows)
+        else:
+            phase_windows = dict(
+                DEFAULT_PHASE_WINDOWS_BY_TYPE.get(self.project_type, DEFAULT_PHASE_WINDOWS_BY_TYPE["high_rise_commercial"])
+            )
+            defaulted_fields.append("phase_windows_norm")
+
         lead_times = list((existing or {}).get("procurement_lead_times_weeks") or [])
+        if not lead_times:
+            defaulted_fields.append("procurement_lead_times_weeks")
+
+        facade_val = self.facade_system
+        if not facade_val or "facade_system" not in self.model_fields_set:
+            facade_val = facade_val or "Standard Architectural Facade"
+            defaulted_fields.append("facade_system")
+
+        provenance_status = "imported_with_defaults" if defaulted_fields else "imported_complete"
 
         return {
             "project_code": self.project_code,
@@ -265,7 +293,7 @@ class BenchmarkRowInput(BaseModel):
             "floors_above": int(self.floors_above),
             "basements": int(self.basements),
             "structural_system": self.structural_system,
-            "facade_system": self.facade_system or "Standard Architectural Facade",
+            "facade_system": facade_val,
             "actual_duration_months": int(self.actual_duration_months),
             "unit_cost_usd_per_sqm": round(float(self.unit_cost_usd_per_sqm), 2),
             "cost_distribution_pct": cost_dist,
@@ -284,6 +312,8 @@ class BenchmarkRowInput(BaseModel):
                 "trade_shares_pct": trade_shares,
             },
             "procurement_lead_times_weeks": lead_times,
+            "defaulted_fields": defaulted_fields,
+            "provenance_status": provenance_status,
         }
 
 

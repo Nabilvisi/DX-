@@ -296,6 +296,8 @@ class PilotSummaryResponse(BaseModel):
     pm_target_met: bool
     tender_pm_target_met: bool
     avg_ai_run_seconds: float
+    avg_time_to_first_output_seconds: float = 0.0
+    avg_time_to_review_ready_minutes: float = 0.0
     ai_sla_met: bool
     avg_time_saved_pct: float
     avg_ai_share_pct: float

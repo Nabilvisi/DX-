@@ -153,8 +153,21 @@ class SharePointDataProvider(ABC):
             similarity_pct = round(min(99.0, max(35.0, raw_similarity * 100.0)), 1)
 
             enriched = dict(proj)
+            defaulted = list(proj.get("defaulted_fields") or [])
+            if similarity_pct >= 85.0:
+                match_quality = "strong"
+            elif similarity_pct >= 70.0:
+                match_quality = "moderate"
+            else:
+                match_quality = "weak"
+
             enriched["similarity_pct"] = similarity_pct
             enriched["weight"] = round(raw_similarity ** 2, 4)
+            enriched["match_quality"] = match_quality
+            enriched["is_weak_match"] = similarity_pct < 70.0
+            enriched["defaulted_fields"] = defaulted
+            enriched["has_defaulted_fields"] = len(defaulted) > 0
+            enriched["provenance_status"] = str(proj.get("provenance_status") or "seed_reference")
             scored.append(enriched)
 
         scored.sort(key=lambda item: item["similarity_pct"], reverse=True)

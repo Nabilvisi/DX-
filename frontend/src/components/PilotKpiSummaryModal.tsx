@@ -51,7 +51,7 @@ export const PilotKpiSummaryModal: React.FC<Props> = ({ open, onClose }) => {
             <div>
               <h3 className="text-base font-bold">Pilot KPI Summary &amp; Readiness Scorecard</h3>
               <p className="text-xs text-slate-300">
-                Shimizu Engineering Pilot Targets (Min. 3 PM + 3 Tender PM, &lt;5 min SLA, 90% Time Saved)
+                Shimizu Engineering Pilot Targets (Min. 3 PM + 3 Tender PM, &lt;5 min First Output SLA)
               </p>
             </div>
           </div>
@@ -80,20 +80,26 @@ export const PilotKpiSummaryModal: React.FC<Props> = ({ open, onClose }) => {
                   </div>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[11px] font-semibold text-slate-500">Avg AI Runtime</div>
+                  <div className="text-[11px] font-semibold text-slate-500">First Output (AI)</div>
                   <div className="text-xl font-extrabold text-teal-700 tabular-nums mt-1">
-                    {summary.avg_ai_run_seconds.toFixed(1)}s
+                    {(summary.avg_time_to_first_output_seconds ?? summary.avg_ai_run_seconds).toFixed(1)}s
                   </div>
-                  <div className="text-[11px] text-emerald-700 font-semibold">
-                    {summary.ai_sla_met ? "SLA < 5 min Met" : "Exceeds SLA"}
+                  <div className={`text-[11px] font-semibold ${summary.ai_sla_met ? "text-emerald-700" : "text-amber-700"}`}>
+                    {summary.feedback_count === 0
+                      ? "No evaluations yet"
+                      : summary.ai_sla_met
+                        ? "SLA < 5 min Met"
+                        : "Exceeds SLA"}
                   </div>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[11px] font-semibold text-slate-500">Avg Time Saved</div>
+                  <div className="text-[11px] font-semibold text-slate-500">Review-Ready Draft</div>
                   <div className="text-xl font-extrabold text-blue-700 tabular-nums mt-1">
-                    {summary.avg_time_saved_pct}%
+                    {(summary.avg_time_to_review_ready_minutes ?? 0).toFixed(1)}m
                   </div>
-                  <div className="text-[11px] text-slate-400">Target: 90% vs 7d</div>
+                  <div className="text-[11px] text-slate-400 tabular-nums">
+                    Avg saved: {summary.avg_time_saved_pct}% (vs measured)
+                  </div>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                   <div className="text-[11px] font-semibold text-slate-500">IED Usability</div>
