@@ -14,8 +14,8 @@ PLANIE v2.0 is architected as a **3-Tier Modular Monolith** optimized for dual-t
 
 1. **3-Tier Modular Monolith:**
    - **Presentation Tier (`frontend/`):** React 18 + TypeScript + Vite SPA using Tailwind CSS and Recharts, served via Vite dev server (`:5173`) locally or Nginx (`1.27-alpine` `:80`, mapped to `:8080`) in Docker.
-   - **Application & Domain Tier (`backend/`):** FastAPI (`uvicorn`, `WEB_CONCURRENCY=1` default in Docker until rate limit/cache move to Redis) exposing 30 REST endpoints across 6 modular routers, security middleware, and 9 pure-Python domain services.
-   - **Persistence & Adapter Tier:** SQLAlchemy 2.0 ORM + Alembic schema migrations (3 revisions, 8 tables including `project_members`) supporting `SQLite` (local) and `PostgreSQL 16` (`psycopg` with `pool_pre_ping=True`), plus pluggable adapters for SharePoint, LLMs, and Vision/OCR.
+   - **Application & Domain Tier (`backend/`):** FastAPI (`uvicorn`, `WEB_CONCURRENCY=1` default in Docker until rate limit/cache move to Redis) exposing 33 REST endpoints across 6 modular routers, security middleware, and 9 pure-Python domain services.
+   - **Persistence & Adapter Tier:** SQLAlchemy 2.0 ORM + Alembic schema migrations (4 revisions, head `c9f2a4b7e1d0`, 8 tables including `project_members`) supporting `SQLite` (local) and `PostgreSQL 16` (`psycopg` with `pool_pre_ping=True`), plus pluggable adapters for SharePoint, LLMs, and Vision/OCR.
 2. **Hybrid Env-Driven Graceful Fallback Pattern:** All five external integration axes resolve dynamically at runtime via `backend/config.py` and report health through `GET /api/system/readiness`.
 3. **Defense-in-Depth Server-Side RBAC:** Client-side UI hiding is strictly secondary. Commercial cost/margin/cash-flow stripping occurs on the server inside `build_dashboard_response()`, `list_historical_benchmarks()`, `sanitize_context_for_role()`, `build_project_pptx()`, and `export_schedule_excel()`.
 4. **Fail-Closed Authentication & Anti-500 AI Resilience:** Setting `AUTH_MODE=entra` disables local login (`403`), disables demo accounts (`[]`), and forces `auto_local_session=false`. Conversely, AI chat (`POST /api/projects/{id}/chat`) guarantees HTTP `200` under any provider failure via cascading failover to `_deterministic_engineering_reply()`.
@@ -104,16 +104,18 @@ flowchart TB
 | `backend/routers/system_router.py` | Ops API | `GET /api/system/readiness` (5-component status, zero secret leakage), `POST /api/system/test-llm` (PM-only). |
 | `backend/routers/pilot_router.py` | Telemetry API | `GET /api/pilot/summary`, `GET /api/pilot/export-csv` (PM-only). |
 | `backend/services/file_parser.py` | Ingestion | Native PDF (`pdfplumber`/`pypdf`), scanned PDF rasterization (`pypdfium2`), OCR/Vision dispatch, `ezdxf` CAD parsing, `.xlsx`/`.csv` schedule & BOQ detection, `defusedxml` MSPDI `.xml` parsing. |
-| `backend/services/vision_extractor.py` | Vision AI | Structured JSON extraction from rasterized PDFs/drawings via Azure OpenAI Vision, Gemini Interactions, or OpenAI Vision. |
-| `backend/services/sharepoint_provider.py` | Benchmarks | `SharePointDataProvider` ABC, `LocalJsonSharePointProvider` (JSON + `LOCAL_BENCHMARK_XLSX_PATH`), `MicrosoftGraphSharePointProvider` (OAuth2, pagination, backoff, TTL cache), Top-3 similarity matching. |
-| `backend/services/estimation_engine.py` | Modeling Core | `seed_tasks_from_parsed()`, `generate_project_estimation()` (cost, S-curve, equipment Gantt, site logistics, CSA/MEP manpower, cash flow, procurement), `evaluate_estimation_snapshot()`. |
-| `backend/services/ai_engine.py` | AI Genie | 4-tier Microsoft-first LLM routing, `sanitize_context_for_role()`, `[P/B/D]` citations, non-blocking `_run_with_timeout()`, `_deterministic_engineering_reply()`. |
+| `backend/services/vision_extractor.py` | Vision AI | Structured JSON extraction from rasterized PDFs/drawings via Azure OpenAI Vision only (`SEC05` blocks public Gemini/OpenAI); falls back to local Tesseract OCR / `ocr_unavailable_fallback`. |
+| `backend/services/sharepoint_provider.py` | Benchmarks | `SharePointDataProvider` ABC, `LocalJsonSharePointProvider` (JSON + `LOCAL_BENCHMARK_XLSX_PATH`), `MicrosoftGraphSharePointProvider` (OAuth2, pagination, backoff, TTL cache), Top-3 similarity matching with `DATA01` `match_quality`, `is_weak_match` (`< 70%`), `defaulted_fields`, and `provenance_status`. |
+| `backend/services/estimation_engine.py` | Modeling Core | `CALIBRATION_DEFAULTS` (`ENG02`), `seed_tasks_from_parsed()`, `generate_project_estimation()` (earned-progress-anchored S-curve with zero synthetic lag, cost, equipment Gantt, site logistics, CSA/MEP manpower, cash flow, procurement, `calibration_metadata`), `evaluate_estimation_snapshot()`. |
+| `backend/services/ai_engine.py` | AI Genie | Enterprise routing (`azure_openai -> local_llm -> rule_engine`, public Gemini/OpenAI blocked), `AI04` read-only `check_wbs_draft` tool loop with `expected_project_id` scope lock, `sanitize_context_for_role()`, `[P/B/D]` citations, non-blocking `_run_with_timeout()`, `_deterministic_engineering_reply()`. |
 | `backend/services/pptx_generator.py` | PPTX Export | 16:9 PowerPoint builder (`python-pptx`) + 220 DPI `matplotlib` charts, 10-row WBS pagination, draft watermarking, CM Slide 6 omission. |
 | `backend/services/schedule_exporter.py` | Schedule Export | `export_mspdi_xml()` (`http://schemas.microsoft.com/project` XML) and `export_schedule_excel()` (4-sheet styled `openpyxl` workbook with CM redaction). |
 | `backend/services/sample_presets.py` | Presets | 3 multi-typology sample generators (`commercial_tower`, `industrial_plant`, `mixed_use_complex`). |
-| `backend/scripts/import_benchmarks.py` | Data Tooling | 25-column `.xlsx` template generator, `BenchmarkRowInput` Pydantic validator, atomic `.json.tmp` merge, SharePoint CSV exporter. |
-| `backend/services/wbs_checker.py` | WBS Review | Read-only deterministic WBS validation (`check_wbs_draft`, `WBS_CHECK_TOOL_SCHEMA`, Rule `WBS-R01` missing predecessor; `WBS-R02`/`WBS-R03` backlog pending `AI01`). |
-| `backend/alembic/` | Migrations | Alembic `env.py` (SQLite batch mode + PostgreSQL) and 3 revisions: `6813d1f86ba5` (initial v2), `a7c4e9b2d1f0` (task links/milestone/calendar), `b8e5f1a3c2d9` (`project_members`). |
+| `backend/scripts/import_benchmarks.py` | Data Tooling | 25-column `.xlsx` template generator, `BenchmarkRowInput` Pydantic validator (`DATA01` `defaulted_fields` & `provenance_status`), atomic `.json.tmp` merge, SharePoint CSV exporter. |
+| `backend/scripts/db_reconciliation.py` | DB Tooling | `DB03`/`DB06` row-count, PK/FK integrity, canonical JSON SHA-256 checksum, PostgreSQL sequence `setval` repair (`--fix-sequences`), and `--compare` parity CLI. |
+| `backend/scripts/load_test_local.py` | Load Testing | `APP02` concurrent HTTP smoke load tester reporting p50/p95/p99 latency, RPS, and error rate. |
+| `backend/services/wbs_checker.py` | WBS Review | Read-only deterministic WBS validation (`check_wbs_draft`, `WBS_CHECK_TOOL_SCHEMA`, Rules `WBS-R01` missing predecessor, `WBS-R02` milestone consistency, `WBS-R03` calendar assumptions; `proposed_pending_engineering_signoff`). |
+| `backend/alembic/` | Migrations | Alembic `env.py` (SQLite batch mode + PostgreSQL) and 4 revisions: `6813d1f86ba5` (initial v2), `a7c4e9b2d1f0` (task links/milestone/calendar), `b8e5f1a3c2d9` (`project_members`), `c9f2a4b7e1d0` (`project_runs.is_archived` / `archived_at`). |
 | `frontend/src/` | SPA UI | `App.tsx`, `AuthContext.tsx`, `entraAuth.ts`, `api/client.ts`, 4 route pages, and 14 domain/visualization components. |
 
 ---
@@ -324,6 +326,8 @@ erDiagram
         float human_review_seconds
         datetime dashboard_first_opened_at
         string review_status "draft | approved"
+        bool is_archived "APP02 soft archive"
+        datetime archived_at "nullable"
         int created_by_id FK
         datetime created_at
         datetime updated_at
@@ -478,12 +482,15 @@ sequenceDiagram
 | `GET` | `/api/benchmarks/template` | `require_pm_user` | None | `200` (`.xlsx` binary), `403` |
 | `POST` | `/api/benchmarks/upload-excel` | `require_pm_user` | Multipart `file` (`.xlsx`) | `200` (`BenchmarkExcelUploadResponse`), `400`, `403`, `413`, `422` |
 | `GET` | `/api/sample-files/{filename}` | Public | `commercial_tower_schedule.csv` or `..._specs.pdf` | `200` (file stream), `404` |
-| `GET` | `/api/projects` | `get_current_user` | None | `200` (`list[ProjectSummaryItem]`, latest 20) |
+| `GET` | `/api/projects` | `get_current_user` | `?q=&project_type=&review_status=&include_archived=&offset=&limit=` | `200` (`list[ProjectSummaryItem]` + `X-Total-Count` header) |
+| `POST` | `/api/projects/{project_id}/archive` | `require_pm_user` | None | `200` (`ProjectSummaryItem`, `is_archived=true`), `403`, `404` |
+| `POST` | `/api/projects/{project_id}/unarchive` | `require_pm_user` | None | `200` (`ProjectSummaryItem`, `is_archived=false`), `403`, `404` |
+| `DELETE` | `/api/projects/{project_id}` | `require_pm_user` | None | `204` (cascading delete + `PROJECT_DELETED` audit), `403`, `404` |
 | `POST` | `/api/projects` | `get_current_user` | Multipart form (`title`, `gfa_sqm`, `selected_mode`, `sample_preset`, `sync_pipeline`, `files`) | `201` (`id`, `pipeline_stage`, `files_accepted`), `400`, `403`, `413` |
 | `GET` | `/api/projects/{project_id}/status` | `get_current_user` | None | `200` (`PipelineStatusResponse` + SLA & telemetry), `404` |
 | `GET` | `/api/projects/{project_id}` | `get_current_user` | `?mode=` (`pm`, `construction`, `procurement`) & `&as_of_month=N` | `200` (`ProjectDashboardResponse` RBAC-filtered), `403`, `404`, `409` |
 | `GET` | `/api/projects/{project_id}/tasks` | `get_current_user` | None | `200` (`ProjectTasksResponse` with latest version tasks, links, milestones, calendars), `403`, `404` |
-| `GET` | `/api/projects/{project_id}/wbs-check` | `get_current_user` | None | `200` (Read-only `WBS-R01` assessment), `403`, `404` |
+| `GET` | `/api/projects/{project_id}/wbs-check` | `get_current_user` | None | `200` (Read-only `WBS-R01`–`WBS-R03` assessment), `403`, `404` |
 | `PATCH` | `/api/projects/{project_id}/tasks` | `require_pm_user` | `UpdateProjectTasksRequest` (`expected_version` optimistic lock) + `?mode=&as_of_month=` | `200` (`ProjectDashboardResponse`, resets `approved->draft`), `403`, `404`, `409`, `422` |
 | `PATCH` | `/api/projects/{project_id}/assumptions` | `require_pm_user` | `AssumptionsModel` + optional `?mode=&as_of_month=` | `200` (`ProjectDashboardResponse`, resets `approved->draft`), `403`, `404`, `422` |
 | `POST` | `/api/projects/{project_id}/review` | `require_pm_user` | `ReviewSignOffRequest` (4 mandatory checklist booleans) | `200` (`ProjectDashboardResponse`), `400`, `403`, `404` |
@@ -572,23 +579,29 @@ flowchart LR
 
 ### 8.2 Automated Verification Matrix (`backend/tests/` & Frontend Build)
 
-All checks below were executed directly against the repository (`62 passed in 32.09s` via `backend\.venv\Scripts\pytest.exe backend/tests -q` from repo root, `alembic heads` at `b8e5f1a3c2d9`, and `npx tsc --noEmit` + `tsc -b && vite build` exiting `0`):
+All checks below are continuously verified by `.github/workflows/ci.yml` (`77 tests collected` across 32 files on both SQLite and PostgreSQL 16 via `backend-postgres16` with `pg_dump`/`pg_restore` reconciliation, `alembic heads` at `c9f2a4b7e1d0`, and `npx tsc --noEmit` + `npm run build` exiting `0`):
 
 | Test / Build Target | Case Count | Architectural Subsystem Guarded |
 | :--- | :---: | :--- |
+| `backend/tests/test_ai01_ai02_wbs_rules.py` | 1 | 6-case synthetic WBS suite covering `WBS-R01`/`R02`/`R03`, exceptions, incomplete legacy, `403`, Azure-down fallback |
+| `backend/tests/test_ai04_tool_calling.py` | 1 | Mocked Azure OpenAI 2-round `check_wbs_draft` tool loop, read-only DB invariant & cross-project IDOR block |
 | `backend/tests/test_ai_rbac_providers.py` | 2 | CM prompt cost stripping & `auto` LLM provider fallback chain (`SEC05`) |
 | `backend/tests/test_app01_qa01_polish.py` | 3 | WBS optimistic locking (`409`), empty pilot `ai_sla_met=False`, polling stop & ErrorBoundary |
+| `backend/tests/test_app02_project_crud.py` | 1 | Project search (`q`), typology/status filtering, pagination (`X-Total-Count`), archive/unarchive, cascading delete, RBAC/ACL |
 | `backend/tests/test_azure_openai_provider.py` | 2 | Azure OpenAI Tier-1 priority, CM prompt redaction, and Azure Vision extraction |
 | `backend/tests/test_benchmark_importer.py` | 5 | 25-column template generation, atomic Excel merge/deduplication, `422` rejection preservation, Graph CSV round-trip, CLI |
 | `backend/tests/test_benchmark_ui_upload.py` | 2 | PM-only template download (`403` CM/Proc), UI `.xlsx` upload validation (`400`/`413`/`422`), live refresh & `AuditLog` |
 | `backend/tests/test_chat_resilience_and_local_llm.py` | 5 | Anti-HTTP-500 timeouts/SSL/429/500/bad-JSON fallback, Local SLM routing & `[B1–B3]` citations, CM redaction, fail-closed `AUTO_LOCAL_SESSION` & zero personal names |
+| `backend/tests/test_data01_qa01.py` | 2 | `DATA01` `defaulted_fields` & weak-match flags (`< 70%`) and `QA01` split pilot timing metrics & CSV columns |
+| `backend/tests/test_db06_pg16_parity.py` | 2 | Canonical JSON SHA-256 reconciliation parity & PostgreSQL 16 sequence `setval` repair |
+| `backend/tests/test_eng02_calibration_and_scurve.py` | 7 | Zero synthetic S-Curve lag, earned-progress anchoring, `CALIBRATION_DEFAULTS` metadata & typology bounds |
 | `backend/tests/test_entra_security.py` | 2 | Entra RS256 JWKS verification, role mapping (`401`/`403`), `AUTH_MODE=entra` lockouts, CORS allowlist, security headers, `/login` `429` rate limit |
 | `backend/tests/test_estimation_and_ai.py` | 2 | Top-3 similarity benchmark calibration & deterministic engineering chatbot queries |
 | `backend/tests/test_file_parser_v2.py` | 3 | Scanned PDF `ocr_unavailable_fallback` vs. `vision_ai`, MSPDI `.xml` / `.xlsx` / `.dxf` / `.png` parsing, magic-byte & size (`400`/`413`) upload security |
 | `backend/tests/test_int01_schedule_intake.py` | 3 | CSV `Predecessors` preservation, `.xlsx` >2,000-row truncation notice, MSPDI links/milestone/calendar intake |
 | `backend/tests/test_int03_export_integrity.py` | 1 | MSPDI `.xml`, `.xlsx`, and `.pptx` export integrity & round-trip checks |
 | `backend/tests/test_local_excel_sync.py` | 2 | `LOCAL_BENCHMARK_XLSX_PATH` OneDrive Excel sync, `BENCHMARKS_SYNCED` audit, missing/malformed fallback to JSON |
-| `backend/tests/test_migrations_and_deploy.py` | 2 | Alembic `upgrade head` vs. SQLAlchemy `Base.metadata` zero drift (`[]`), `docker-compose.yml` & `.env.example` completeness |
+| `backend/tests/test_migrations_and_deploy.py` | 3 | Alembic `upgrade head` vs. SQLAlchemy `Base.metadata` zero drift (`[]`) on SQLite & PostgreSQL 16, `docker-compose.yml` & `.env.example` completeness |
 | `backend/tests/test_multifile_stress.py` | 2 | Multi-file bundle fusion (PDF + DXF + XLSX + XML), S-curve accuracy, 28-task WBS & Indonesian number edge cases |
 | `backend/tests/test_parsers.py` | 3 | Core CSV, Excel `.xlsx`, and consultant spec PDF parsers |
 | `backend/tests/test_pilot.py` | 1 | `dashboard_first_opened_at` -> `human_review_seconds`, pre-approval `400` block, `ied_usability_status`, Pilot KPI CSV export |
@@ -602,5 +615,5 @@ All checks below were executed directly against the repository (`62 passed in 32
 | `backend/tests/test_sharepoint_graph.py` | 4 | Local JSON fallback, Graph OAuth2 token cache / pagination / `429`+`5xx` retry / field mapping, 500 fallback, `/benchmarks/sync` RBAC |
 | `backend/tests/test_system_readiness.py` | 1 | 5-component readiness reporting, zero secret leakage, `/test-llm` RBAC |
 | `backend/tests/test_task_editor.py` | 1 | 4-stage pipeline milestones, SLA metric, 28-task WBS editor versioning, CM `403`, invalid `422`, `approved -> draft` reset |
-| `backend/tests/test_wp2_wbs_checker.py` | 1 | Read-only WBS checker (`WBS-R01`) 5 cases & mocked tool-call dispatch |
+| `backend/tests/test_wp2_wbs_checker.py` | 1 | Read-only WBS checker (`WBS-R01`–`WBS-R03`) 5 cases & mocked tool-call dispatch |
 | **Frontend Build (`frontend/`)** | `tsc -b && vite build` | Zero TypeScript errors; production Vite bundle (`dist/`) compiled cleanly |
