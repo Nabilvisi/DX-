@@ -76,19 +76,19 @@ docker compose up -d --build
 ```
 See [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) for Shimizu internal server setup, Microsoft Entra ID App Registration (`PLANIE.PM` / `PLANIE.CM` / `PLANIE.Procurement`), and SharePoint Graph permissions.
 
-> **CI Pipeline:** `.github/workflows/ci.yml` runs `pytest backend/tests -q` (Python 3.12), `npx tsc --noEmit`, and `npm run build` (Node 22) on every push and PR to `main`.
+> **CI Pipeline:** `.github/workflows/ci.yml` runs `backend-tests` (SQLite, Python 3.12), `backend-postgres16` (PostgreSQL 16 `alembic upgrade head`, full `pytest`, and `pg_dump`/`pg_restore` parity via `backend/scripts/db_reconciliation.py`), and `frontend-build` (`npx tsc --noEmit` + `npm run build`, Node 22) on every push and PR to `main`.
 
 ---
 
 ## 5. Automated Tests & Build Verification
 
-```powershell
-# Backend pytest suite (unit + integration + RBAC + Alembic + Docker config checks)
-backend\.venv\Scripts\pytest.exe backend/tests -v
+```bash
+# Backend pytest suite (unit + integration + RBAC + Alembic + PG16 parity + Docker config checks)
+pytest backend/tests -q
 
 # Frontend TypeScript & Vite production build
 cd frontend
-npm run build
+npx tsc --noEmit && npm run build
 ```
 
 ---
@@ -97,5 +97,6 @@ npm run build
 
 - [docs/PLANIE_v2_PRD.md](docs/PLANIE_v2_PRD.md) — Product Requirements Document (Business KPIs, RBAC Governance Matrix, `FR-01`–`FR-09`, `NFR-01`–`NFR-07`, Dual-Track Roadmap & Risks)
 - [docs/PLANIE_v2_ARCHITECTURE.md](docs/PLANIE_v2_ARCHITECTURE.md) — System & Technical Architecture Document (C4 Diagrams, Service Internals, AI/Estimation/Parser Flows, ERD, Security, API & Env Reference)
+- [docs/OPS01_KNOWN_LIMITS_AND_RUNBOOK.md](docs/OPS01_KNOWN_LIMITS_AND_RUNBOOK.md) — Pilot v1 Known-Limits Sheet, AI Kill-Switch (`LLM_PROVIDER=rule_engine`), Backup/Restore & Rollback Runbook (`OPS01` draft)
 - [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) — Shimizu Enterprise Server, Entra ID SSO & SharePoint Graph Deployment Guide
 - [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md) — Offline Microsoft Foundry Local Setup, Model Cache & Dynamic Port Sync Guide
