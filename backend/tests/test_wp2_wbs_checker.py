@@ -60,7 +60,7 @@ def test_wp2_read_only_wbs_checker_5_cases_and_mocked_tool_dispatch(
     assert valid_body["draft_version"] == 1
     assert valid_body["assessment_status"] == "pass"
     assert valid_body["rule_catalog_status"] == "proposed_pending_engineering_signoff"
-    assert valid_body["rules_evaluated"] == ["WBS-R01"]
+    assert valid_body["rules_evaluated"] == ["WBS-R01", "WBS-R02", "WBS-R03"]
     assert valid_body["findings"] == []
     assert valid_body["read_only"] is True
     assert _snapshot_counts(client, proj_id) == before_valid

@@ -284,27 +284,47 @@ def _extract_openai_chat_text(data: Any, provider_label: str) -> str:
     return text.strip()
 
 
-def _call_azure_openai(system_prompt: str, message: str) -> str:
+def _post_azure_openai_raw(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     endpoint = (settings.AZURE_OPENAI_ENDPOINT or "").strip().rstrip("/")
     deployment = (settings.AZURE_OPENAI_DEPLOYMENT or "").strip()
     api_version = (settings.AZURE_OPENAI_API_VERSION or "2024-10-21").strip()
     if not endpoint or not deployment or not settings.AZURE_OPENAI_API_KEY:
         raise ValueError("Azure OpenAI settings are incomplete.")
     url = f"{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+    body: dict[str, Any] = {
+        "messages": messages,
+        "temperature": 0.25,
+    }
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
     resp = httpx.post(
         url,
         headers={"api-key": str(settings.AZURE_OPENAI_API_KEY)},
-        json={
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": message},
-            ],
-            "temperature": 0.25,
-        },
+        json=body,
         timeout=float(settings.LLM_TIMEOUT_SECONDS),
     )
     resp.raise_for_status()
-    return _extract_openai_chat_text(resp.json(), "Azure OpenAI")
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("Malformed Azure OpenAI response: expected JSON object.")
+    return data
+
+
+def _call_azure_openai(system_prompt: str, message: str) -> str:
+    data = _post_azure_openai_raw(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": message},
+        ]
+    )
+    return _extract_openai_chat_text(data, "Azure OpenAI")
+
+
+_DEFAULT_CALL_AZURE_OPENAI = _call_azure_openai
 
 
 def _call_local_llm(system_prompt: str, message: str) -> str:
@@ -556,11 +576,67 @@ def _run_with_timeout(fn: Any, timeout_s: float, *args: Any) -> Any:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _run_azure_openai_tool_loop(
+    system_prompt: str,
+    message: str,
+    timeout_s: float,
+    *,
+    db: Any,
+    current_user: Any,
+    project_id: str,
+) -> str:
+    from backend.services.wbs_checker import WBS_CHECK_TOOL_SCHEMA, dispatch_wbs_tool_call
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": message},
+    ]
+    data = _run_with_timeout(_post_azure_openai_raw, timeout_s, messages, [WBS_CHECK_TOOL_SCHEMA])
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Malformed Azure OpenAI response: missing choices.")
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict):
+        raise ValueError("Malformed Azure OpenAI response: missing message object.")
+
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list) and tool_calls:
+        messages.append(msg)
+        for tc in tool_calls[:3]:
+            if not isinstance(tc, dict):
+                continue
+            fn_obj = tc.get("function") or {}
+            fn_name = str(fn_obj.get("name") or "")
+            raw_args = fn_obj.get("arguments") or "{}"
+            dispatched = dispatch_wbs_tool_call(
+                fn_name,
+                raw_args,
+                db=db,
+                current_user=current_user,
+                expected_project_id=project_id,
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": str(tc.get("id") or "call_wbs_check"),
+                    "content": json.dumps(dispatched["tool_result"], default=str),
+                }
+            )
+        data2 = _run_with_timeout(_post_azure_openai_raw, timeout_s, messages, None)
+        return _extract_openai_chat_text(data2, "Azure OpenAI")
+
+    return _extract_openai_chat_text(data, "Azure OpenAI")
+
+
 def run_ai_chat(
     message: str,
     project_context: dict[str, Any],
     user_role: str = "pm",
     active_mode: str | None = None,
+    *,
+    db: Any | None = None,
+    current_user: Any | None = None,
+    project_id: str | None = None,
 ) -> AiChatResult:
     t0 = time.perf_counter()
     sanitized_ctx = sanitize_context_for_role(project_context, user_role=user_role, active_mode=active_mode)
@@ -583,7 +659,23 @@ def run_ai_chat(
                 attempted_llm.append(candidate)
                 prompt_for_candidate = local_system_prompt if candidate == "local_llm" else system_prompt
                 try:
-                    reply = _run_with_timeout(fn, timeout_s, prompt_for_candidate, message)
+                    if (
+                        candidate == "azure_openai"
+                        and _call_azure_openai is _DEFAULT_CALL_AZURE_OPENAI
+                        and db is not None
+                        and current_user is not None
+                        and project_id
+                    ):
+                        reply = _run_azure_openai_tool_loop(
+                            prompt_for_candidate,
+                            message,
+                            timeout_s,
+                            db=db,
+                            current_user=current_user,
+                            project_id=project_id,
+                        )
+                    else:
+                        reply = _run_with_timeout(fn, timeout_s, prompt_for_candidate, message)
                     if not isinstance(reply, str) or not reply.strip():
                         raise ValueError(f"Empty response from {candidate}.")
                     cleaned_reply = reply.strip()
