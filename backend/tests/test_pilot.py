@@ -44,7 +44,7 @@ def test_pilot_telemetry_and_csv_export(
         f"/api/projects/{proj_id}/review",
         headers=pm_headers,
         json={
-            "reviewer_name": "Nabil Visi Samawi",
+            "reviewer_name": "Synthetic PM Reviewer",
             "checklist": {
                 "substructure_duration_verified": True,
                 "equipment_quantities_confirmed": True,

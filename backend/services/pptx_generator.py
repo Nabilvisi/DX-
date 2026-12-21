@@ -55,6 +55,7 @@ def _add_slide_shell(
     mode_label: str,
     footer_refs: list[tuple[Any, str]],
     project_title: str,
+    rev_label: str = "Rev v1",
 ) -> Any:
     slide = prs.slides.add_slide(prs.slide_layouts[6])
 
@@ -140,7 +141,7 @@ def _add_slide_shell(
     fp = ftf.paragraphs[0]
     fp.font.size = Pt(8.5)
     fp.font.color.rgb = SLATE_ACCENT
-    footer_refs.append((fp, f"Shimizu Corporation Indonesia  |  PLANIE  |  {project_title}  |  {mode_label}"))
+    footer_refs.append((fp, f"Shimizu Corporation Indonesia  |  PLANIE  |  {project_title}  |  {mode_label}  |  {rev_label}"))
     return slide
 
 
@@ -400,6 +401,7 @@ def _add_wbs_paginated_slides(
     is_draft: bool,
     mode_label: str,
     footer_refs: list[tuple[Any, str]],
+    rev_label: str = "Rev v1",
 ) -> None:
     if not wbs_tasks:
         return
@@ -427,6 +429,7 @@ def _add_wbs_paginated_slides(
             mode_label,
             footer_refs,
             project_title,
+            rev_label=rev_label,
         )
 
         # Card container strictly above footer (top 1.14 + height 5.76 = 6.90 < 7.04 footer rule)
@@ -512,6 +515,8 @@ def build_project_pptx(
     man_mod = dashboard_data.get("manpower_module", {})
     latest_review = dashboard_data.get("latest_review")
     logi = equip_mod.get("site_logistics", {})
+    task_version = int(dashboard_data.get("task_version") or 1)
+    rev_label = f"Rev v{task_version}"
 
     mode_label = _mode_badge_label(active_mode, cost_restricted)
     footer_refs: list[tuple[Any, str]] = []
@@ -566,7 +571,7 @@ def build_project_pptx(
         f"\nPrepared for: {client}\n"
         f"Classification: {dashboard_data.get('project_type_label', 'Commercial High-Rise')}   •   "
         f"GFA: {gfa:,.0f} m²   •   Duration: {eff_dur} Months\n"
-        f"Generated: {datetime.now().strftime('%d %b %Y')}   •   Engineering & Planning Dept."
+        f"Generated: {datetime.now().strftime('%d %b %Y')}   •   {rev_label}   •   Engineering & Planning Dept."
     )
     p_sub.font.size = Pt(13.5)
     p_sub.font.color.rgb = RGBColor(0xCB, 0xD5, 0xE1)
@@ -598,6 +603,7 @@ def build_project_pptx(
         mode_label,
         footer_refs,
         title,
+        rev_label=rev_label,
     )
 
     if cost_restricted:
@@ -701,6 +707,7 @@ def build_project_pptx(
         mode_label,
         footer_refs,
         title,
+        rev_label=rev_label,
     )
     _add_card(s3, 0.48, 1.16, 7.45, 5.72, fill_color=WHITE)
     scurve_png = _render_scurve_png(sched_mod)
@@ -731,6 +738,7 @@ def build_project_pptx(
         mode_label,
         footer_refs,
         title,
+        rev_label=rev_label,
     )
     _add_card(s4, 0.48, 1.16, 7.45, 5.72, fill_color=WHITE)
     equip_png = _render_equipment_png(equip_mod)
@@ -775,6 +783,7 @@ def build_project_pptx(
         mode_label,
         footer_refs,
         title,
+        rev_label=rev_label,
     )
     _add_card(s5, 0.48, 1.16, 7.45, 5.72, fill_color=WHITE)
     man_png = _render_manpower_png(man_mod)
@@ -817,6 +826,7 @@ def build_project_pptx(
             mode_label,
             footer_refs,
             title,
+            rev_label=rev_label,
         )
         _add_card(s6, 0.48, 1.16, 12.37, 5.72, fill_color=WHITE)
         cost_png = _render_cost_cashflow_png(cost_mod)
@@ -842,6 +852,7 @@ def build_project_pptx(
             is_draft=is_draft,
             mode_label=mode_label,
             footer_refs=footer_refs,
+            rev_label=rev_label,
         )
 
     # Stamp accurate "Slide N of Total" across all content slides

@@ -7,9 +7,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import backend.database as database_mod
 from backend.auth import reset_entra_cache, seed_demo_users
 from backend.config import settings
 from backend.database import Base, get_db
+import backend.main as main_mod
 from backend.main import app
 from backend.security import rate_limiter
 from backend.services.sharepoint_provider import reset_sharepoint_provider
@@ -36,7 +38,7 @@ def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
 
 
 @pytest.fixture()
-def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     test_db_path = tmp_path / "test_planie.db"
     test_engine = create_engine(
         f"sqlite:///{test_db_path.as_posix()}",
@@ -51,6 +53,12 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
         seed_demo_users(db)
     finally:
         db.close()
+
+    monkeypatch.setattr(settings, "DB_AUTO_CREATE", False)
+    monkeypatch.setattr(main_mod, "engine", test_engine)
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(database_mod, "engine", test_engine)
+    monkeypatch.setattr(database_mod, "SessionLocal", TestingSessionLocal)
 
     def override_get_db():
         s = TestingSessionLocal()

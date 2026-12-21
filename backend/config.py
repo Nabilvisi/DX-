@@ -87,7 +87,7 @@ class Settings(BaseSettings):
 
     # Authentication & Microsoft Entra ID (OIDC / SSO)
     AUTH_MODE: Literal["local", "entra", "hybrid"] = "hybrid"
-    AUTO_LOCAL_SESSION: bool = True
+    AUTO_LOCAL_SESSION: bool = False
     ENTRA_TENANT_ID: str | None = None
     ENTRA_CLIENT_ID: str | None = None
     ENTRA_AUDIENCE: str | None = None
@@ -96,6 +96,7 @@ class Settings(BaseSettings):
 
     # HTTP Security, CORS & Rate Limiting
     CORS_ALLOWED_ORIGINS: str = "http://127.0.0.1:5173,http://localhost:5173"
+    TRUSTED_PROXY_IPS: str = ""
     MAX_UPLOAD_MB: float = 50.0
     MAX_UPLOAD_FILES: int = 10
     RATE_LIMIT_LOGIN_PER_MINUTE: int = 10
@@ -129,6 +130,13 @@ class Settings(BaseSettings):
             return None
         return val
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _default_sqlite_when_blank(cls, val: Any) -> Any:
+        if val is None or (isinstance(val, str) and val.strip() == ""):
+            return f"sqlite:///{(BACKEND_DIR / 'planie.db').as_posix()}"
+        return val
+
     @property
     def azure_openai_configured(self) -> bool:
         return bool(
@@ -144,6 +152,10 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.CORS_ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def trusted_proxy_ips(self) -> set[str]:
+        return {ip.strip() for ip in self.TRUSTED_PROXY_IPS.split(",") if ip.strip()}
 
     @property
     def sharepoint_configured(self) -> bool:
@@ -172,11 +184,6 @@ class Settings(BaseSettings):
 
     @property
     def effective_auth_mode(self) -> Literal["local", "entra", "hybrid"]:
-        if self.AUTH_MODE == "entra" and not self.entra_configured:
-            logger.warning(
-                "AUTH_MODE=entra requested but ENTRA_TENANT_ID/ENTRA_CLIENT_ID missing; falling back to hybrid mode."
-            )
-            return "hybrid"
         return self.AUTH_MODE
 
     @property

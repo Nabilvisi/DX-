@@ -145,39 +145,20 @@ def _call_openai_vision(images: list[tuple[bytes, str]], filename: str) -> dict[
 def extract_with_vision(images: list[tuple[bytes, str]], filename: str) -> dict[str, Any] | None:
     if not images:
         return None
-    if not _azure_openai_configured() and not settings.GEMINI_API_KEY and not settings.OPENAI_API_KEY:
+    if not _azure_openai_configured():
+        if settings.GEMINI_API_KEY or settings.OPENAI_API_KEY:
+            logger.warning("public_vision_provider_blocked")
         return None
 
     timeout_s = max(2.0, float(settings.LLM_TIMEOUT_SECONDS))
 
-    if _azure_openai_configured():
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(_call_azure_openai_vision, images, filename)
-                res = fut.result(timeout=timeout_s)
-                if res:
-                    return res
-        except Exception as exc:
-            logger.warning("azure_openai_vision_failed", extra={"error_class": type(exc).__name__})
-
-    if settings.GEMINI_API_KEY:
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(_call_gemini_vision, images, filename)
-                res = fut.result(timeout=timeout_s)
-                if res:
-                    return res
-        except Exception as exc:
-            logger.warning("gemini_vision_failed", extra={"error_class": type(exc).__name__})
-
-    if settings.OPENAI_API_KEY:
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(_call_openai_vision, images, filename)
-                res = fut.result(timeout=timeout_s)
-                if res:
-                    return res
-        except Exception as exc:
-            logger.warning("openai_vision_failed", extra={"error_class": type(exc).__name__})
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(_call_azure_openai_vision, images, filename)
+            res = fut.result(timeout=timeout_s)
+            if res:
+                return res
+    except Exception as exc:
+        logger.warning("azure_openai_vision_failed", extra={"error_class": type(exc).__name__})
 
     return None

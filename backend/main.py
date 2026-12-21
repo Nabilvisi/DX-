@@ -21,8 +21,14 @@ logger = logging.getLogger("planie.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.APP_ENV.lower() == "production" and settings.jwt_secret_is_default:
-        logger.critical("SECURITY WARNING: Default JWT_SECRET is active in production mode! Override JWT_SECRET immediately.")
+    if (settings.APP_ENV.lower() == "production" or settings.AUTH_MODE == "entra") and settings.jwt_secret_is_default:
+        raise RuntimeError(
+            "Refusing startup: default JWT_SECRET is not permitted when APP_ENV=production or AUTH_MODE=entra."
+        )
+    if settings.AUTH_MODE == "entra" and not settings.entra_configured:
+        raise RuntimeError(
+            "Refusing startup: AUTH_MODE=entra requires ENTRA_TENANT_ID and ENTRA_CLIENT_ID."
+        )
 
     if settings.DB_AUTO_CREATE:
         Base.metadata.create_all(bind=engine)

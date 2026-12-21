@@ -210,14 +210,30 @@ class BenchmarkExcelUploadResponse(BaseModel):
     detail: str = ""
 
 
+class TaskPredecessorLink(BaseModel):
+    predecessor_wbs: str = Field(..., min_length=1, max_length=64)
+    link_type: Literal["FS", "SS", "FF", "SF"] = "FS"
+    lag_days: float = 0.0
+    raw: str | None = None
+
+
 class ProjectTaskInput(BaseModel):
     wbs_code: str = Field(..., min_length=1, max_length=40)
     task_name: str = Field(..., min_length=1, max_length=240)
     work_package: WorkPackageTaskType
     start_week: int = Field(..., ge=1, le=500)
-    duration_weeks: float = Field(..., gt=0.0, le=300.0)
+    duration_weeks: float = Field(..., ge=0.0, le=300.0)
     weight_pct: float = Field(..., ge=0.0, le=100.0)
     percent_complete: float = Field(..., ge=0.0, le=100.0)
+    is_milestone: bool = False
+    calendar_name: str | None = None
+    predecessors: list[TaskPredecessorLink] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_milestone_duration(self) -> "ProjectTaskInput":
+        if not self.is_milestone and self.duration_weeks <= 0.0:
+            raise ValueError("Non-milestone tasks must have duration_weeks > 0.")
+        return self
 
 
 class ProjectTaskResponse(ProjectTaskInput):
@@ -231,10 +247,12 @@ class ProjectTasksResponse(BaseModel):
     schedule_source: str
     project_start_date: str
     tasks: list[ProjectTaskResponse]
+    calendars: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class UpdateProjectTasksRequest(BaseModel):
     tasks: list[ProjectTaskInput] = Field(..., min_length=1, max_length=500)
+    expected_version: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _check_total_weight(self) -> "UpdateProjectTasksRequest":

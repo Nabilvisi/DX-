@@ -1,0 +1,49 @@
+# Version control & local secrets
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Local SQLite databases, backups & runtime uploads
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+backup/
+tmp/
+backend/uploads/
+
+# Python virtualenvs & caches
+.venv/
+backend/.venv/
+venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node modules & build artifacts
+node_modules/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Docs, local LLM caches & logs
+docs/
+.foundry/
+*.onnx
+*.onnx.data
+*.gguf
+*.safetensors
+*.bin
+*.log
+Thumbs.db
+.DS_Store

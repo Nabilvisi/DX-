@@ -12,6 +12,7 @@ from backend.config import settings
 from backend.database import get_db
 from backend.models import PilotFeedback, ProjectRun, User
 from backend.schemas import PilotSummaryResponse
+from backend.security import sanitize_spreadsheet_cell
 
 router = APIRouter(prefix="/api/pilot", tags=["pilot"])
 
@@ -31,7 +32,7 @@ def get_pilot_summary(
             pm_target_met=False,
             tender_pm_target_met=False,
             avg_ai_run_seconds=0.0,
-            ai_sla_met=True,
+            ai_sla_met=False,
             avg_time_saved_pct=0.0,
             avg_ai_share_pct=0.0,
             avg_accuracy=0.0,
@@ -122,10 +123,10 @@ def export_pilot_csv(
         writer.writerow(
             [
                 fb.id,
-                fb.project_id,
-                proj_title,
-                fb.reviewer_name,
-                fb.reviewer_role,
+                sanitize_spreadsheet_cell(fb.project_id),
+                sanitize_spreadsheet_cell(proj_title),
+                sanitize_spreadsheet_cell(fb.reviewer_name),
+                sanitize_spreadsheet_cell(fb.reviewer_role),
                 fb.ai_run_seconds,
                 fb.human_review_minutes,
                 fb.baseline_manual_hours,
@@ -133,7 +134,7 @@ def export_pilot_csv(
                 fb.accuracy_score_1_to_5,
                 fb.usability_score_1_to_5,
                 fb.estimated_cost_variance_pct if fb.estimated_cost_variance_pct is not None else "",
-                fb.comments,
+                sanitize_spreadsheet_cell(fb.comments),
                 fb.created_at.isoformat() if fb.created_at else "",
             ]
         )

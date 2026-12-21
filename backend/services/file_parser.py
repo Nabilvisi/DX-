@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, Literal
 
 from defusedxml import ElementTree as DefusedET
 import ezdxf
@@ -197,6 +197,9 @@ def _summarize_tasks(
     tasks: list[dict[str, Any]],
     filename: str,
     extraction_method: str,
+    *,
+    calendars: list[dict[str, Any]] | None = None,
+    notice: str | None = None,
 ) -> dict[str, Any]:
     phase_buckets: dict[str, list[dict[str, Any]]] = {
         "Substructure": [],
@@ -249,6 +252,7 @@ def _summarize_tasks(
         else:
             phase_progress[phase_name] = 0.0
 
+    cal_list = list(calendars or [])
     return {
         "file_type": "schedule",
         "filename": filename,
@@ -262,14 +266,55 @@ def _summarize_tasks(
         "weighted_progress_pct": round(weighted_progress, 1),
         "phase_progress_pct": phase_progress,
         "tasks": tasks,
+        "calendars": cal_list,
         "detected_entities": {
             "task_count": len(tasks),
             "detected_duration_months": detected_months,
             "project_start_date": project_start_iso,
             "project_finish_date": project_finish_iso,
+            "calendars": cal_list,
         },
-        "notice": None,
+        "notice": notice,
     }
+
+
+_PRED_TOKEN_RE = re.compile(
+    r"^(?P<ref>[A-Za-z0-9._-]+?)(?:(?P<ltype>FS|SS|FF|SF)(?:\s*(?P<lag>[+-]?\d+(?:\.\d+)?)\s*(?:d|days?)?)?)?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_predecessor_string(raw: str, id_to_wbs: dict[str, str]) -> list[dict[str, Any]]:
+    links: list[dict[str, Any]] = []
+    for part in re.split(r"[;,]", raw):
+        token = part.strip()
+        if not token or token.lower() == "nan":
+            continue
+        m = _PRED_TOKEN_RE.match(token)
+        if not m:
+            continue
+        ref = m.group("ref").strip()
+        pred_wbs = id_to_wbs.get(ref, ref)
+        ltype = (m.group("ltype") or "FS").upper()
+        lag_raw = m.group("lag")
+        lag_days = round(float(lag_raw), 2) if lag_raw else 0.0
+        links.append(
+            {
+                "predecessor_wbs": pred_wbs,
+                "link_type": ltype,
+                "lag_days": lag_days,
+                "raw": token,
+            }
+        )
+    return links
+
+
+def _is_truthy_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    return str(val or "").strip().lower() in ("1", "true", "yes", "y")
 
 
 def parse_schedule_dataframe(
@@ -280,6 +325,7 @@ def parse_schedule_dataframe(
     df = df.dropna(how="all").copy()
     cols = [str(c) for c in df.columns]
 
+    id_col = _find_column(cols, ("task_id", "task id", "activity_id", "activity id", "id"))
     task_col = _find_column(cols, ("task_name", "task name", "activity", "name", "description"))
     wbs_col = _find_column(cols, ("wbs", "wbs_code"))
     phase_col = _find_column(cols, ("phase", "section", "category", "discipline"))
@@ -288,21 +334,47 @@ def parse_schedule_dataframe(
     finish_col = _find_column(cols, ("finish_date", "finish", "end_date", "end", "baseline finish"))
     pct_col = _find_column(cols, ("percent_complete", "% complete", "progress", "completion"))
     res_col = _find_column(cols, ("resource_group", "resource", "team", "trade"))
+    pred_col = _find_column(cols, ("predecessors", "predecessor", "pred", "dependencies"))
+    ms_col = _find_column(cols, ("is_milestone", "milestone"))
+    cal_col = _find_column(cols, ("calendar_name", "calendar"))
 
-    tasks: list[dict[str, Any]] = []
+    # Pass 1: collect active rows and Task_ID -> WBS mapping for predecessor resolution
+    staged_rows: list[tuple[int, Any, str, str]] = []
+    id_to_wbs: dict[str, str] = {}
     for idx, row in df.iterrows():
         t_name = str(row[task_col]).strip() if task_col and pd.notna(row[task_col]) else f"Task {idx + 1}"
         if not t_name or t_name.lower() == "nan":
             continue
+        wbs_val = str(row[wbs_col]).strip() if wbs_col and pd.notna(row[wbs_col]) else str(len(staged_rows) + 1)
+        if id_col and pd.notna(row[id_col]):
+            raw_id = str(row[id_col]).strip()
+            if raw_id.endswith(".0") and raw_id[:-2].isdigit():
+                raw_id = raw_id[:-2]
+            if raw_id:
+                id_to_wbs[raw_id] = wbs_val
+        id_to_wbs[wbs_val] = wbs_val
+        staged_rows.append((len(staged_rows), row, t_name, wbs_val))
+
+    if not staged_rows:
+        raise ValueError(f"Schedule file '{filename}' contained zero valid task rows.")
+
+    tasks: list[dict[str, Any]] = []
+    seen_calendars: list[str] = []
+    for _seq, row, t_name, wbs_val in staged_rows:
         raw_phase = str(row[phase_col]).strip() if phase_col and pd.notna(row[phase_col]) else None
         phase = classify_phase(raw_phase, t_name)
-        wbs_val = str(row[wbs_col]).strip() if wbs_col and pd.notna(row[wbs_col]) else str(len(tasks) + 1)
 
         dur_val = 30.0
         if dur_col and pd.notna(row[dur_col]):
             m = re.search(r"(\d+(?:\.\d+)?)", str(row[dur_col]))
             if m:
                 dur_val = float(m.group(1))
+
+        is_milestone = bool(ms_col and pd.notna(row[ms_col]) and _is_truthy_flag(row[ms_col]))
+        if dur_val == 0.0:
+            is_milestone = True
+        if is_milestone:
+            dur_val = 0.0
 
         pct_val = 0.0
         if pct_col and pd.notna(row[pct_col]):
@@ -324,6 +396,18 @@ def parse_schedule_dataframe(
         resource_group = (
             str(row[res_col]).strip() if res_col and pd.notna(row[res_col]) else ("MEP" if "mep" in t_name.lower() else "CSA")
         )
+        preds = (
+            _parse_predecessor_string(str(row[pred_col]), id_to_wbs)
+            if pred_col and pd.notna(row[pred_col])
+            else []
+        )
+        cal_name = (
+            str(row[cal_col]).strip()
+            if cal_col and pd.notna(row[cal_col]) and str(row[cal_col]).strip()
+            else None
+        )
+        if cal_name and cal_name not in seen_calendars:
+            seen_calendars.append(cal_name)
 
         tasks.append(
             {
@@ -335,10 +419,14 @@ def parse_schedule_dataframe(
                 "finish_date": finish_iso,
                 "percent_complete": round(pct_val, 1),
                 "resource_group": resource_group,
+                "is_milestone": is_milestone,
+                "calendar_name": cal_name,
+                "predecessors": preds,
             }
         )
 
-    return _summarize_tasks(tasks, filename, extraction_method)
+    cal_objs = [{"name": c, "source": extraction_method} for c in seen_calendars]
+    return _summarize_tasks(tasks, filename, extraction_method, calendars=cal_objs)
 
 
 def _sheet_looks_like_schedule(df: pd.DataFrame) -> bool:
@@ -354,25 +442,30 @@ def _sheet_looks_like_schedule(df: pd.DataFrame) -> bool:
     return any(col is not None for col in (dur_col, start_col, finish_col, wbs_col, phase_col))
 
 
-def _extract_workbook_text(raw_bytes: bytes) -> tuple[str, list[str]]:
+XLSX_TEXT_MAX_ROWS_PER_SHEET = 2000
+
+
+def _extract_workbook_text(raw_bytes: bytes) -> tuple[str, list[str], bool]:
     from openpyxl import load_workbook
 
     wb = load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
     lines: list[str] = []
     sheet_names = list(wb.sheetnames)
+    truncated = False
     try:
         for s_name in sheet_names:
             ws = wb[s_name]
             lines.append(f"[Sheet: {s_name}]")
             for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
-                if r_idx > 400:
+                if r_idx >= XLSX_TEXT_MAX_ROWS_PER_SHEET:
+                    truncated = True
                     break
                 vals = [str(c).strip() for c in row if c is not None and str(c).strip() != ""]
                 if vals:
                     lines.append(" | ".join(vals))
     finally:
         wb.close()
-    return "\n".join(lines), sheet_names
+    return "\n".join(lines), sheet_names, truncated
 
 
 def parse_schedule_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
@@ -383,11 +476,18 @@ def parse_schedule_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
     if lower.endswith(".xlsx") or lower.endswith(".xls"):
         combined_text = ""
         sheet_names: list[str] = []
+        xlsx_truncated = False
         if lower.endswith(".xlsx"):
             try:
-                combined_text, sheet_names = _extract_workbook_text(raw_bytes)
+                combined_text, sheet_names, xlsx_truncated = _extract_workbook_text(raw_bytes)
             except Exception:
                 combined_text = ""
+
+        trunc_notice = (
+            f"Workbook '{filename}' exceeded {XLSX_TEXT_MAX_ROWS_PER_SHEET} rows in text extraction; remaining text rows were truncated."
+            if xlsx_truncated
+            else None
+        )
 
         entities = _extract_entities_from_text(combined_text) if combined_text else {
             "detected_gfa_sqm": None,
@@ -407,6 +507,8 @@ def parse_schedule_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
             if _sheet_looks_like_schedule(candidate_df):
                 sched_res = parse_schedule_dataframe(candidate_df, filename, extraction_method="tabular_excel")
                 sched_res["pages_processed"] = len(sheet_names)
+                if trunc_notice and not sched_res.get("notice"):
+                    sched_res["notice"] = trunc_notice
                 for k, v in entities.items():
                     if v is not None and v != []:
                         sched_res[k] = v
@@ -425,24 +527,92 @@ def parse_schedule_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
             **entities,
             "detected_entities": {**entities, "sheets": sheet_names},
             "excerpt": combined_text[:2400].strip(),
-            "notice": None,
+            "notice": trunc_notice,
         }
 
     raise ValueError(f"Unsupported schedule format: {filename}")
 
 
-def _parse_iso_duration_days(dur_str: str | None) -> float:
+def _parse_iso_duration_days(dur_str: str | None, *, allow_zero: bool = False) -> float:
     if not dur_str:
-        return 10.0
+        return 0.0 if allow_zero else 10.0
     m = re.match(
         r"P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?",
         dur_str.strip().upper(),
     )
     if not m:
-        return 10.0
+        return 0.0 if allow_zero else 10.0
     years, months, weeks, days, hours, mins = (int(g or 0) for g in m.groups())
     total_days = years * 260 + months * 22 + weeks * 5 + days + (hours / 8.0) + (mins / 480.0)
+    if total_days == 0.0:
+        return 0.0
     return round(max(1.0, total_days), 1)
+
+
+_MSPDI_LINK_TYPES: dict[str, Literal["FF", "FS", "SF", "SS"]] = {
+    "0": "FF",
+    "1": "FS",
+    "2": "SF",
+    "3": "SS",
+}
+
+
+def _parse_mspdi_calendars(root: Any, ns: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    calendars: list[dict[str, Any]] = []
+    uid_to_name: dict[str, str] = {}
+    cal_parent = root.find(f"{ns}Calendars")
+    if cal_parent is None:
+        return calendars, uid_to_name
+
+    for c_el in cal_parent.findall(f"{ns}Calendar"):
+        uid = (c_el.findtext(f"{ns}UID") or "").strip()
+        name = (c_el.findtext(f"{ns}Name") or (f"Calendar {uid}" if uid else "Standard")).strip()
+        is_base = (c_el.findtext(f"{ns}IsBaseCalendar") or "0").strip() == "1"
+
+        working_days: list[int] = []
+        wd_parent = c_el.find(f"{ns}WeekDays")
+        if wd_parent is not None:
+            for wd in wd_parent.findall(f"{ns}WeekDay"):
+                day_type = (wd.findtext(f"{ns}DayType") or "").strip()
+                day_working = (wd.findtext(f"{ns}DayWorking") or "0").strip() == "1"
+                if day_type.isdigit() and day_working:
+                    working_days.append(int(day_type))
+
+        exceptions: list[dict[str, Any]] = []
+        exc_parent = c_el.find(f"{ns}Exceptions")
+        if exc_parent is not None:
+            for ex in exc_parent.findall(f"{ns}Exception"):
+                tp = ex.find(f"{ns}TimePeriod")
+                from_dt = (tp.findtext(f"{ns}FromDate") or "").strip()[:10] if tp is not None else ""
+                to_dt = (tp.findtext(f"{ns}ToDate") or "").strip()[:10] if tp is not None else ""
+                exceptions.append(
+                    {
+                        "name": (ex.findtext(f"{ns}Name") or "Exception").strip(),
+                        "from_date": from_dt,
+                        "to_date": to_dt,
+                        "day_working": (ex.findtext(f"{ns}DayWorking") or "0").strip() == "1",
+                    }
+                )
+
+        if uid:
+            uid_to_name[uid] = name
+        calendars.append(
+            {
+                "uid": uid or None,
+                "name": name,
+                "is_base_calendar": is_base,
+                "working_days": working_days,
+                "exceptions": exceptions,
+            }
+        )
+    return calendars, uid_to_name
+
+
+def _safe_iso_date(raw: str) -> str | None:
+    if not raw:
+        return None
+    ts = pd.to_datetime(raw, errors="coerce")
+    return ts.strftime("%Y-%m-%d") if pd.notna(ts) else None
 
 
 def parse_mspdi_xml_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
@@ -462,29 +632,76 @@ def parse_mspdi_xml_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
     if tasks_parent is None:
         raise ValueError(f"MSPDI XML '{filename}' contains no <Tasks> element.")
 
-    tasks: list[dict[str, Any]] = []
+    minutes_per_day_raw = (root.findtext(f"{ns}MinutesPerDay") or "480").strip()
+    try:
+        minutes_per_day = max(60, int(float(minutes_per_day_raw)))
+    except ValueError:
+        minutes_per_day = 480
+
+    default_cal_uid = (root.findtext(f"{ns}CalendarUID") or "").strip()
+    calendars, cal_uid_to_name = _parse_mspdi_calendars(root, ns)
+
+    leaf_elements: list[tuple[Any, str, str, str]] = []
+    uid_to_wbs: dict[str, str] = {}
     for t_el in tasks_parent.findall(f"{ns}Task"):
         uid = (t_el.findtext(f"{ns}UID") or "").strip()
         summary = (t_el.findtext(f"{ns}Summary") or "0").strip()
         name = (t_el.findtext(f"{ns}Name") or "").strip()
         if uid == "0" or summary == "1" or not name:
             continue
+        wbs = (t_el.findtext(f"{ns}WBS") or uid or str(len(leaf_elements) + 1)).strip()
+        if uid:
+            uid_to_wbs[uid] = wbs
+        leaf_elements.append((t_el, uid, wbs, name))
 
-        wbs = (t_el.findtext(f"{ns}WBS") or uid or str(len(tasks) + 1)).strip()
+    if not leaf_elements:
+        raise ValueError(f"MSPDI XML '{filename}' contained zero non-summary tasks.")
+
+    tasks: list[dict[str, Any]] = []
+    for t_el, uid, wbs, name in leaf_elements:
         outline_raw = (t_el.findtext(f"{ns}OutlineLevel") or "1").strip()
         outline_level = int(outline_raw) if outline_raw.isdigit() else 1
 
-        start_raw = (t_el.findtext(f"{ns}Start") or "").strip()
-        finish_raw = (t_el.findtext(f"{ns}Finish") or "").strip()
-        start_iso = pd.to_datetime(start_raw, errors="coerce").strftime("%Y-%m-%d") if start_raw else None
-        finish_iso = pd.to_datetime(finish_raw, errors="coerce").strftime("%Y-%m-%d") if finish_raw else None
-        dur_days = _parse_iso_duration_days(t_el.findtext(f"{ns}Duration"))
+        start_iso = _safe_iso_date((t_el.findtext(f"{ns}Start") or "").strip())
+        finish_iso = _safe_iso_date((t_el.findtext(f"{ns}Finish") or "").strip())
+
+        ms_raw = (t_el.findtext(f"{ns}Milestone") or "0").strip().lower()
+        is_milestone = ms_raw in ("1", "true")
+        dur_days = _parse_iso_duration_days(t_el.findtext(f"{ns}Duration"), allow_zero=is_milestone)
+        if dur_days == 0.0:
+            is_milestone = True
 
         pct_raw = (t_el.findtext(f"{ns}PercentComplete") or "0").strip()
         try:
             pct_val = min(100.0, max(0.0, float(pct_raw)))
         except ValueError:
             pct_val = 0.0
+
+        task_cal_uid = (t_el.findtext(f"{ns}CalendarUID") or default_cal_uid).strip()
+        cal_name = cal_uid_to_name.get(task_cal_uid) or (calendars[0]["name"] if calendars else None)
+
+        predecessors: list[dict[str, Any]] = []
+        for pred_el in t_el.findall(f"{ns}PredecessorLink"):
+            pred_uid = (pred_el.findtext(f"{ns}PredecessorUID") or "").strip()
+            if not pred_uid:
+                continue
+            pred_wbs = uid_to_wbs.get(pred_uid, pred_uid)
+            type_code = (pred_el.findtext(f"{ns}Type") or "1").strip()
+            link_type = _MSPDI_LINK_TYPES.get(type_code, "FS")
+            lag_raw = (pred_el.findtext(f"{ns}LinkLag") or "0").strip()
+            try:
+                lag_tenths = int(float(lag_raw))
+            except ValueError:
+                lag_tenths = 0
+            lag_days = round(lag_tenths / (minutes_per_day * 10.0), 2)
+            predecessors.append(
+                {
+                    "predecessor_wbs": pred_wbs,
+                    "link_type": link_type,
+                    "lag_days": lag_days,
+                    "raw": f"UID:{pred_uid}:{link_type}:{lag_tenths}",
+                }
+            )
 
         phase = classify_phase(None, name)
         resource_group = "MEP" if ("mep" in name.lower() or "chiller" in name.lower() or "switchgear" in name.lower()) else "CSA"
@@ -499,12 +716,13 @@ def parse_mspdi_xml_bytes(raw_bytes: bytes, filename: str) -> dict[str, Any]:
                 "finish_date": finish_iso,
                 "percent_complete": round(pct_val, 1),
                 "resource_group": resource_group,
+                "is_milestone": is_milestone,
+                "calendar_name": cal_name,
+                "predecessors": predecessors,
             }
         )
 
-    if not tasks:
-        raise ValueError(f"MSPDI XML '{filename}' contained zero non-summary tasks.")
-    return _summarize_tasks(tasks, filename, extraction_method="mspdi_xml")
+    return _summarize_tasks(tasks, filename, extraction_method="mspdi_xml", calendars=calendars)
 
 
 def _local_ocr_available() -> bool:

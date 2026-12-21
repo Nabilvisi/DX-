@@ -114,17 +114,22 @@ def seed_tasks_from_parsed(
             else:
                 start_week = 1 + ((idx - 1) * 2)
 
-            if pd.notna(ts) and pd.notna(tf):
-                dur_weeks = max(0.5, round((tf - ts).days / 7.0, 1))
+            is_milestone = bool(t.get("is_milestone")) or float(t.get("duration_days", 1.0)) == 0.0
+            if is_milestone:
+                dur_weeks = 0.0
+                w_raw = 0.0
             else:
-                dur_weeks = max(0.5, round(float(t.get("duration_days", 15.0)) / 5.0, 1))
+                if pd.notna(ts) and pd.notna(tf):
+                    dur_weeks = max(0.5, round((tf - ts).days / 7.0, 1))
+                else:
+                    dur_weeks = max(0.5, round(float(t.get("duration_days", 15.0)) / 5.0, 1))
+                w_raw = max(0.5, float(t.get("duration_days", dur_weeks * 5.0)))
 
             wp = _map_task_work_package(
                 str(t.get("phase", "Superstructure")),
                 str(t.get("name", f"Task {idx}")),
                 str(t.get("resource_group", "CSA")),
             )
-            w_raw = max(0.5, float(t.get("duration_days", dur_weeks * 5.0)))
             raw_weights.append(w_raw)
             rows.append(
                 {
@@ -136,13 +141,20 @@ def seed_tasks_from_parsed(
                     "duration_weeks": dur_weeks,
                     "weight_pct": w_raw,
                     "percent_complete": min(100.0, max(0.0, float(t.get("percent_complete", 0.0)))),
+                    "is_milestone": is_milestone,
+                    "calendar_name": t.get("calendar_name"),
+                    "predecessors": list(t.get("predecessors") or []),
                 }
             )
 
         w_sum = sum(raw_weights) or 1.0
         for row in rows:
             row["weight_pct"] = round((row["weight_pct"] / w_sum) * 100.0, 2)
-        if rows:
+        non_ms = [r for r in rows if not r["is_milestone"]]
+        if non_ms:
+            diff = round(100.0 - sum(r["weight_pct"] for r in rows), 2)
+            non_ms[-1]["weight_pct"] = round(max(0.0, non_ms[-1]["weight_pct"] + diff), 2)
+        elif rows:
             diff = round(100.0 - sum(r["weight_pct"] for r in rows), 2)
             rows[-1]["weight_pct"] = round(max(0.0, rows[-1]["weight_pct"] + diff), 2)
         return rows, "uploaded_schedule"
@@ -170,6 +182,9 @@ def seed_tasks_from_parsed(
                 "duration_weeks": dur_w,
                 "weight_pct": dur_w,
                 "percent_complete": 0.0,
+                "is_milestone": False,
+                "calendar_name": None,
+                "predecessors": [],
             }
         )
 
@@ -344,7 +359,7 @@ def generate_project_estimation(
             g_tasks = grouped[p_key]
             if g_tasks:
                 s_w = min(float(t["start_week"]) for t in g_tasks)
-                e_w = max(float(t["start_week"]) + float(t["duration_weeks"]) - 1.0 for t in g_tasks)
+                e_w = max(s_w, max(float(t["start_week"]) + max(0.0, float(t["duration_weeks"])) - 1.0 for t in g_tasks))
                 s_norm = max(0.0, (s_w - 1.0) / span_weeks)
                 e_norm = min(1.0, e_w / span_weeks)
             else:
@@ -371,7 +386,7 @@ def generate_project_estimation(
             if not pkg_tasks:
                 continue
             s_w = min(float(t["start_week"]) for t in pkg_tasks)
-            e_w = max(float(t["start_week"]) + float(t["duration_weeks"]) - 1.0 for t in pkg_tasks)
+            e_w = max(s_w, max(float(t["start_week"]) + max(0.0, float(t["duration_weeks"])) - 1.0 for t in pkg_tasks))
             work_packages_template.append(
                 {
                     "name": f"{pkg_name} Package",
@@ -740,7 +755,7 @@ def evaluate_estimation_snapshot(
         else:
             raw_ratio = (t_now - s_n) / max(0.01, e_n - s_n)
             pct = min(99, max(2, round(raw_ratio * 100)))
-        s_m = max(1, round(s_n * eff_dur) + 1)
+        s_m = max(1, min(eff_dur, round(s_n * eff_dur) + 1))
         e_m = max(s_m, min(eff_dur, round(e_n * eff_dur)))
         work_packages.append(
             {

@@ -413,6 +413,13 @@ export interface BenchmarkExcelUploadResponse {
   detail: string;
 }
 
+export interface TaskPredecessorLink {
+  predecessor_wbs: string;
+  link_type: "FS" | "SS" | "FF" | "SF";
+  lag_days: number;
+  raw?: string | null;
+}
+
 export interface ProjectTaskRow {
   id?: number;
   sort_order?: number;
@@ -423,6 +430,9 @@ export interface ProjectTaskRow {
   duration_weeks: number;
   weight_pct: number;
   percent_complete: number;
+  is_milestone?: boolean;
+  calendar_name?: string | null;
+  predecessors?: TaskPredecessorLink[];
 }
 
 export interface ProjectTasksResponse {
@@ -431,6 +441,7 @@ export interface ProjectTasksResponse {
   schedule_source: string;
   project_start_date: string;
   tasks: ProjectTaskRow[];
+  calendars?: Record<string, unknown>[];
 }
 
 export interface PilotFeedbackPayload {

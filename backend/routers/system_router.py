@@ -66,33 +66,35 @@ def get_system_readiness(
             detail=sp_detail,
         )
 
-    # 2. LLM Provider
+    # 2. LLM Provider (SEC05: only azure_openai, local_llm, or rule_engine)
     resolved_llm = resolve_llm_provider()
-    if resolved_llm in ("azure_openai", "local_llm", "gemini", "openai"):
+    if resolved_llm in ("azure_openai", "local_llm"):
         if resolved_llm == "azure_openai":
             llm_detail = (
                 f"Live Azure OpenAI configured (deployment: {settings.AZURE_OPENAI_DEPLOYMENT}, "
                 f"api-version: {settings.AZURE_OPENAI_API_VERSION})."
             )
-        elif resolved_llm == "local_llm":
-            llm_detail = f"Local SLM configured ({settings.LOCAL_LLM_MODEL} @ {settings.LOCAL_LLM_BASE_URL})."
-        elif resolved_llm == "gemini":
-            llm_detail = f"Live Gemini API configured ({settings.GEMINI_MODEL})."
         else:
-            llm_detail = f"Live OpenAI API configured ({settings.OPENAI_MODEL})."
+            llm_detail = f"Local SLM configured ({settings.LOCAL_LLM_MODEL} @ {settings.LOCAL_LLM_BASE_URL})."
         llm_status = SystemComponentStatus(
             status="LIVE",
             active_provider=resolved_llm,
             configured=True,
             detail=llm_detail,
         )
-    elif settings.LLM_PROVIDER in ("azure_openai", "local_llm", "gemini", "openai"):
-        if settings.LLM_PROVIDER == "azure_openai":
-            missing_hint = "complete Azure OpenAI Endpoint/Key/Deployment"
-        elif settings.LLM_PROVIDER == "local_llm":
-            missing_hint = "LOCAL_LLM_BASE_URL"
-        else:
-            missing_hint = "API key"
+    elif settings.LLM_PROVIDER in ("gemini", "openai"):
+        llm_status = SystemComponentStatus(
+            status="MISSING_CONFIG",
+            active_provider="rule_engine",
+            configured=False,
+            detail=f"Public provider LLM_PROVIDER={settings.LLM_PROVIDER} is blocked by enterprise policy; using deterministic rule engine.",
+        )
+    elif settings.LLM_PROVIDER in ("azure_openai", "local_llm"):
+        missing_hint = (
+            "complete Azure OpenAI Endpoint/Key/Deployment"
+            if settings.LLM_PROVIDER == "azure_openai"
+            else "LOCAL_LLM_BASE_URL"
+        )
         llm_status = SystemComponentStatus(
             status="MISSING_CONFIG",
             active_provider="rule_engine",
@@ -107,27 +109,13 @@ def get_system_readiness(
             detail="Deterministic construction engineering rule engine active (no external LLM key required).",
         )
 
-    # 3. OCR / Vision
+    # 3. OCR / Vision (SEC05: Azure OpenAI Vision or Local Tesseract only; public Gemini/OpenAI blocked)
     if settings.azure_openai_configured:
         ocr_status = SystemComponentStatus(
             status="LIVE",
             active_provider="azure_openai_vision",
             configured=True,
             detail=f"Multimodal Vision AI active via Azure OpenAI ({settings.AZURE_OPENAI_DEPLOYMENT}) for scanned PDFs & CAD drawings.",
-        )
-    elif settings.GEMINI_API_KEY:
-        ocr_status = SystemComponentStatus(
-            status="LIVE",
-            active_provider="gemini_vision",
-            configured=True,
-            detail=f"Multimodal Vision AI active via {settings.GEMINI_MODEL} for scanned PDFs & CAD drawings.",
-        )
-    elif settings.OPENAI_API_KEY:
-        ocr_status = SystemComponentStatus(
-            status="LIVE",
-            active_provider="openai_vision",
-            configured=True,
-            detail=f"Multimodal Vision AI active via {settings.OPENAI_MODEL} for scanned PDFs & CAD drawings.",
         )
     elif _tesseract_binary_available():
         ocr_status = SystemComponentStatus(
@@ -141,10 +129,10 @@ def get_system_readiness(
             status="MISSING_CONFIG",
             active_provider="ocr_unavailable_fallback",
             configured=False,
-            detail="Selectable text PDFs & DXF supported; scanned PDF OCR requires Vision API key or Tesseract.",
+            detail="Selectable text PDFs & DXF supported; scanned PDF OCR requires Azure OpenAI Vision or Tesseract.",
         )
 
-    # 4. Auth Mode
+    # 4. Auth Mode (SEC05: fail-closed when AUTH_MODE=entra)
     eff_auth = settings.effective_auth_mode
     if settings.entra_configured and eff_auth in ("entra", "hybrid"):
         auth_status = SystemComponentStatus(
@@ -156,9 +144,9 @@ def get_system_readiness(
     elif settings.AUTH_MODE == "entra" and not settings.entra_configured:
         auth_status = SystemComponentStatus(
             status="MISSING_CONFIG",
-            active_provider="local_jwt_demo",
+            active_provider="entra_oidc",
             configured=False,
-            detail="AUTH_MODE=entra requested but Entra Tenant/Client ID missing; running in hybrid fallback.",
+            detail="AUTH_MODE=entra requested without Entra Tenant/Client ID (fail-closed; local login disabled).",
         )
     else:
         auth_status = SystemComponentStatus(

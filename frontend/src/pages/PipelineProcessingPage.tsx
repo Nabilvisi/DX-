@@ -87,11 +87,17 @@ export const PipelineProcessingPage: React.FC = () => {
     let active = true;
     let redirected = false;
 
+    let timer: ReturnType<typeof setInterval> | null = null;
+
     const poll = async () => {
       try {
         const res = await api.getPipelineStatus(projectId);
         if (!active) return;
         setStatus(res);
+        if ((res.is_ready || res.stage === "FAILED") && timer !== null) {
+          clearInterval(timer);
+          timer = null;
+        }
         if (res.is_ready && autoContinue && !redirected) {
           redirected = true;
           setTimeout(() => {
@@ -106,10 +112,12 @@ export const PipelineProcessingPage: React.FC = () => {
     };
 
     poll();
-    const timer = setInterval(poll, 400);
+    timer = setInterval(poll, 400);
     return () => {
       active = false;
-      clearInterval(timer);
+      if (timer !== null) {
+        clearInterval(timer);
+      }
     };
   }, [projectId, navigate, activeMode, autoContinue]);
 

@@ -100,7 +100,7 @@ def create_access_token(user: User, provider: str = "local") -> str:
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=settings.JWT_EXPIRE_HOURS)).timestamp()),
     }
-    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm="HS256")
 
 
 def build_user_response(user: User) -> UserResponse:
@@ -370,7 +370,7 @@ def get_current_user(
         payload = jwt.decode(
             token,
             settings.JWT_SECRET,
-            algorithms=[settings.JWT_ALGORITHM],
+            algorithms=["HS256"],
         )
         if settings.effective_auth_mode == "entra" and payload.get("prov") != "entra":
             raise HTTPException(

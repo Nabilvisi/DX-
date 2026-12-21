@@ -124,7 +124,7 @@ export const TaskEditorDrawer: React.FC<Props> = ({
     setSaving(true);
     setError(null);
     try {
-      const updated = await api.updateTasks(projectId, tasks, activeMode, asOfMonth);
+      const updated = await api.updateTasks(projectId, tasks, activeMode, asOfMonth, version);
       onSaved(updated, Boolean(wasApproved));
       onClose();
     } catch (err) {

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 import threading
 import time
+from typing import Any
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -83,8 +84,12 @@ rate_limiter = RateLimiter()
 
 
 def _extract_client_key(request: Request) -> str:
+    client_host = request.client.host if request.client else "unknown"
     fwd = request.headers.get("x-forwarded-for")
-    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
+    if fwd and client_host in settings.trusted_proxy_ips:
+        ip = fwd.split(",")[0].strip() or client_host
+    else:
+        ip = client_host
     user_part = "anon"
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
@@ -160,3 +165,15 @@ def validate_upload(filename: str, raw: bytes) -> str:
                 raise HTTPException(status_code=400, detail=f"File '{filename}' does not appear to be a valid DXF drawing.")
 
     return ext
+
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def sanitize_spreadsheet_cell(value: Any) -> Any:
+    """Neutralize CSV/Excel formula injection on exported string values."""
+    if isinstance(value, str) and value:
+        stripped = value.lstrip()
+        if value[0] in ("\t", "\r") or (stripped and stripped[0] in _FORMULA_PREFIXES):
+            return "'" + value
+    return value

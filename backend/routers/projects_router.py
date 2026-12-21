@@ -23,6 +23,7 @@ from fastapi import (
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.auth import (
+    DEMO_USERS_SEED,
     ROLE_ALLOWED_MODES,
     ROLE_DEFAULT_MODE,
     get_current_user,
@@ -34,6 +35,7 @@ from backend.models import (
     AuditLog,
     ChatMessage,
     PilotFeedback,
+    ProjectMember,
     ProjectRun,
     ProjectTask,
     ReviewRecord,
@@ -58,6 +60,7 @@ from backend.schemas import (
     ViewModeType,
 )
 from backend.security import validate_upload
+from backend.services.ai_engine import _strip_sensitive_recursive
 from backend.services.estimation_engine import (
     evaluate_estimation_snapshot,
     generate_project_estimation,
@@ -71,6 +74,48 @@ from backend.services.sharepoint_provider import SIMILARITY_WEIGHTS, get_sharepo
 
 logger = logging.getLogger("planie.projects")
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+_CURRENCY_REDACT_RE = re.compile(
+    r"(?:USD|\$)\s?[\d.,]+(?:\s?(?:M|B|K|million|billion|/\s?(?:m2|m²|sqm)))?",
+    re.IGNORECASE,
+)
+
+
+def _redact_commercial_text(text: str) -> str:
+    if not text:
+        return text
+    return _CURRENCY_REDACT_RE.sub("[COMMERCIAL REDACTED]", text)
+
+
+def ensure_project_access(db: Session, proj: ProjectRun, current_user: User) -> None:
+    if proj.created_by_id == current_user.id:
+        return
+    member = (
+        db.query(ProjectMember)
+        .filter(ProjectMember.project_id == proj.id, ProjectMember.user_id == current_user.id)
+        .first()
+    )
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to access this project.",
+        )
+
+
+def _grant_initial_project_members(db: Session, project_id: str, creator: User) -> None:
+    member_ids: list[int] = [creator.id]
+    demo_emails = {d["email"] for d in DEMO_USERS_SEED}
+    if settings.effective_auth_mode != "entra" and creator.email in demo_emails:
+        demo_users = (
+            db.query(User)
+            .filter(User.email.in_(demo_emails), User.auth_provider == "local")
+            .all()
+        )
+        for du in demo_users:
+            if du.id not in member_ids:
+                member_ids.append(du.id)
+    for uid in member_ids:
+        db.add(ProjectMember(project_id=project_id, user_id=uid))
 
 PIPELINE_STAGES: list[tuple[str, int, str]] = [
     ("PLAN", 25, "Parsing uploaded PDF specifications, drawings & MS Project schedules..."),
@@ -198,20 +243,44 @@ def _load_latest_task_dicts(db: Session, proj: ProjectRun) -> list[dict[str, Any
         .order_by(ProjectTask.sort_order.asc(), ProjectTask.id.asc())
         .all()
     )
-    return [
-        {
-            "id": r.id,
-            "sort_order": r.sort_order,
-            "wbs_code": r.wbs_code,
-            "task_name": r.task_name,
-            "work_package": r.work_package,
-            "start_week": r.start_week,
-            "duration_weeks": r.duration_weeks,
-            "weight_pct": r.weight_pct,
-            "percent_complete": r.percent_complete,
-        }
-        for r in rows
-    ]
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        try:
+            preds = json.loads(r.predecessors_json) if r.predecessors_json else []
+            if not isinstance(preds, list):
+                preds = []
+        except Exception:
+            preds = []
+        out.append(
+            {
+                "id": r.id,
+                "sort_order": r.sort_order,
+                "wbs_code": r.wbs_code,
+                "task_name": r.task_name,
+                "work_package": r.work_package,
+                "start_week": r.start_week,
+                "duration_weeks": r.duration_weeks,
+                "weight_pct": r.weight_pct,
+                "percent_complete": r.percent_complete,
+                "is_milestone": bool(r.is_milestone),
+                "calendar_name": r.calendar_name,
+                "predecessors": preds,
+            }
+        )
+    return out
+
+
+def _extract_parsed_calendars(proj: ProjectRun) -> list[dict[str, Any]]:
+    try:
+        parsed_files = json.loads(proj.parsed_inputs_json or "[]")
+    except Exception:
+        return []
+    calendars: list[dict[str, Any]] = []
+    if isinstance(parsed_files, list):
+        for pf in parsed_files:
+            if isinstance(pf, dict) and isinstance(pf.get("calendars"), list):
+                calendars.extend(c for c in pf["calendars"] if isinstance(c, dict))
+    return calendars
 
 
 def run_estimation_pipeline(
@@ -401,6 +470,9 @@ def run_estimation_pipeline(
                     duration_weeks=float(row["duration_weeks"]),
                     weight_pct=float(row["weight_pct"]),
                     percent_complete=float(row["percent_complete"]),
+                    predecessors_json=json.dumps(row.get("predecessors") or []),
+                    is_milestone=bool(row.get("is_milestone", False)),
+                    calendar_name=row.get("calendar_name"),
                     updated_by_id=proj.created_by_id,
                 )
             )
@@ -531,16 +603,30 @@ def build_dashboard_response(
             signed_at=latest_rev.signed_at,
         )
 
-    audit_items = [
-        {
-            "id": a.id,
-            "user_name": a.user_name,
-            "action": a.action,
-            "details": json.loads(a.details_json),
-            "created_at": a.created_at.isoformat(),
-        }
-        for a in sorted(proj.audit_logs, key=lambda item: _normalize_utc(item.created_at), reverse=True)[:12]
-    ]
+    audit_items = []
+    for a in sorted(proj.audit_logs, key=lambda item: _normalize_utc(item.created_at), reverse=True)[:12]:
+        details_obj = json.loads(a.details_json)
+        if cost_restricted:
+            details_obj = _strip_sensitive_recursive(details_obj)
+        audit_items.append(
+            {
+                "id": a.id,
+                "user_name": a.user_name,
+                "action": a.action,
+                "details": details_obj,
+                "created_at": a.created_at.isoformat(),
+            }
+        )
+
+    parsed_highlights = _summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else [])
+    if cost_restricted:
+        parsed_highlights["spec_excerpt"] = _redact_commercial_text(str(parsed_highlights.get("spec_excerpt") or ""))
+        redacted_snips = []
+        for snip in parsed_highlights.get("document_snippets", []):
+            s_copy = dict(snip)
+            s_copy["snippet"] = _redact_commercial_text(str(s_copy.get("snippet") or ""))
+            redacted_snips.append(s_copy)
+        parsed_highlights["document_snippets"] = redacted_snips
 
     return ProjectDashboardResponse(
         id=proj.id,
@@ -562,7 +648,7 @@ def build_dashboard_response(
         as_of_month=int(snapshot["as_of_month"]),
         available_months=base_estimation["available_months"],
         uploaded_files=uploaded_files,
-        parsed_highlights=_summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else []),
+        parsed_highlights=parsed_highlights,
         assumptions=assumptions,
         matched_benchmarks=matched_benchmarks,
         sharepoint_source=sp_meta,
@@ -588,7 +674,14 @@ def list_projects(
 ) -> list[ProjectSummaryItem]:
     role: RoleType = current_user.role  # type: ignore[assignment]
     allowed_modes = ROLE_ALLOWED_MODES[role]
-    rows = db.query(ProjectRun).order_by(ProjectRun.created_at.desc()).limit(20).all()
+    member_proj_ids = db.query(ProjectMember.project_id).filter(ProjectMember.user_id == current_user.id)
+    rows = (
+        db.query(ProjectRun)
+        .filter((ProjectRun.created_by_id == current_user.id) | (ProjectRun.id.in_(member_proj_ids)))
+        .order_by(ProjectRun.created_at.desc())
+        .limit(20)
+        .all()
+    )
     results: list[ProjectSummaryItem] = []
     for r in rows:
         mode_val: ViewModeType = (
@@ -697,6 +790,8 @@ async def create_project_estimation(
         created_by_id=current_user.id,
     )
     db.add(proj)
+    db.flush()
+    _grant_initial_project_members(db, project_id, current_user)
 
     welcome_msg = (
         f"Initializing **{title}** (`{gfa_sqm:,.0f} m²`, `{target_duration_months} months`). "
@@ -770,11 +865,26 @@ def get_pipeline_status(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
 
     stage_order = ["PLAN", "GENERATE", "REVIEW", "LAUNCH"]
     idx = stage_order.index(proj.pipeline_stage) + 1 if proj.pipeline_stage in stage_order else 1
 
     raw_milestones = json.loads(proj.pipeline_milestones_json or "[]")
+    if current_user.role == "cm":
+        sanitized_milestones: list[dict[str, Any]] = []
+        for m in raw_milestones:
+            mc = dict(m)
+            mc["detail"] = re.sub(
+                r",?\s*and\s+\$[\d.,]+M\s+preliminary estimate",
+                "",
+                _redact_commercial_text(str(mc.get("detail") or "")),
+                flags=re.IGNORECASE,
+            )
+            if isinstance(mc.get("data"), dict):
+                mc["data"] = _strip_sensitive_recursive(mc["data"])
+            sanitized_milestones.append(mc)
+        raw_milestones = sanitized_milestones
     milestones = [PipelineMilestone(**m) for m in raw_milestones]
     parsed_inputs = json.loads(proj.parsed_inputs_json or "[]")
     summary_info = _summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else [])
@@ -810,6 +920,7 @@ def get_project_dashboard(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
 
     if current_user.role == "pm" and proj.dashboard_first_opened_at is None and proj.pipeline_stage == "LAUNCH":
         proj.dashboard_first_opened_at = datetime.now(timezone.utc)
@@ -828,6 +939,7 @@ def get_project_tasks(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
 
     task_dicts = _load_latest_task_dicts(db, proj)
     est = json.loads(proj.estimation_json or "{}")
@@ -838,7 +950,19 @@ def get_project_tasks(
         schedule_source=proj.schedule_source,
         project_start_date=start_date,
         tasks=[ProjectTaskResponse(**t) for t in task_dicts],
+        calendars=_extract_parsed_calendars(proj),
     )
+
+
+@router.get("/{project_id}/wbs-check")
+def get_project_wbs_check(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, Any]:
+    from backend.services.wbs_checker import check_wbs_draft
+
+    return check_wbs_draft(db=db, project_id=project_id, current_user=current_user)
 
 
 @router.patch("/{project_id}/tasks", response_model=ProjectDashboardResponse)
@@ -853,13 +977,24 @@ def update_project_tasks(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
 
-    next_version = (proj.task_version or 0) + 1
+    current_version = proj.task_version or 0
+    if payload.expected_version is not None and payload.expected_version != current_version:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Task schedule version conflict: expected v{payload.expected_version}, "
+                f"current is v{current_version}. Refresh tasks before saving."
+            ),
+        )
+
+    next_version = current_version + 1
     total_w = sum(t.weight_pct for t in payload.tasks) or 1.0
 
     normalized_rows: list[dict[str, Any]] = []
     for idx, t in enumerate(payload.tasks, start=1):
-        norm_w = round((t.weight_pct / total_w) * 100.0, 2)
+        norm_w = round((t.weight_pct / total_w) * 100.0, 2) if not t.is_milestone else 0.0
         normalized_rows.append(
             {
                 "sort_order": idx,
@@ -870,9 +1005,16 @@ def update_project_tasks(
                 "duration_weeks": t.duration_weeks,
                 "weight_pct": norm_w,
                 "percent_complete": t.percent_complete,
+                "is_milestone": bool(t.is_milestone),
+                "calendar_name": t.calendar_name,
+                "predecessors": [p.model_dump() for p in t.predecessors],
             }
         )
-    if normalized_rows:
+    non_ms = [r for r in normalized_rows if not r["is_milestone"]]
+    if non_ms:
+        diff = round(100.0 - sum(r["weight_pct"] for r in normalized_rows), 2)
+        non_ms[-1]["weight_pct"] = round(max(0.0, non_ms[-1]["weight_pct"] + diff), 2)
+    elif normalized_rows:
         diff = round(100.0 - sum(r["weight_pct"] for r in normalized_rows), 2)
         normalized_rows[-1]["weight_pct"] = round(max(0.0, normalized_rows[-1]["weight_pct"] + diff), 2)
 
@@ -889,6 +1031,9 @@ def update_project_tasks(
                 duration_weeks=row["duration_weeks"],
                 weight_pct=row["weight_pct"],
                 percent_complete=row["percent_complete"],
+                predecessors_json=json.dumps(row["predecessors"]),
+                is_milestone=row["is_milestone"],
+                calendar_name=row["calendar_name"],
                 updated_by_id=pm_user.id,
             )
         )
@@ -945,6 +1090,7 @@ def update_project_assumptions(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
 
     matched_benchmarks = json.loads(proj.matched_benchmarks_json)
     parsed_files = json.loads(proj.parsed_inputs_json)
@@ -992,6 +1138,7 @@ def submit_human_review_signoff(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
 
     if payload.approved:
         chk = payload.checklist
@@ -1050,6 +1197,12 @@ def submit_pilot_feedback(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+    if current_user.role != "pm":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Project Managers / authorized reviewers may submit pilot evaluation feedback.",
+        )
     if proj.review_status != "approved":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1117,6 +1270,7 @@ def export_project_powerpoint(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
 
     if not payload.draft_preview:
         if current_user.role != "pm":
@@ -1184,13 +1338,19 @@ def export_project_mspdi_xml(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
 
     dash = build_dashboard_response(proj, current_user, requested_mode=mode)
     task_dicts = _load_latest_task_dicts(db, proj)
     est = json.loads(proj.estimation_json or "{}")
     start_date = str(est.get("project_start_date") or "2026-06-01")
 
-    xml_bytes = export_mspdi_xml(dash.model_dump(), task_dicts, project_start_date=start_date)
+    xml_bytes = export_mspdi_xml(
+        dash.model_dump(),
+        task_dicts,
+        project_start_date=start_date,
+        calendars=_extract_parsed_calendars(proj),
+    )
     _record_audit(
         db,
         proj.id,
@@ -1223,6 +1383,7 @@ def export_project_excel(
     proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
 
     dash = build_dashboard_response(
         proj,

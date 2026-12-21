@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { api, getStoredToken, setStoredToken } from "../api/client";
+import { logoutEntra } from "../auth/entraAuth";
 import type { AuthConfigResponse, DemoAccountInfo, RoleType, UserInfo } from "../types/planie";
 
 interface AuthContextValue {
@@ -33,9 +34,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           cfg = await api.getAuthConfig();
         } catch {
           cfg = {
-            auth_mode: "hybrid",
-            local_login_enabled: true,
-            demo_accounts_enabled: true,
+            auth_mode: "local",
+            local_login_enabled: false,
+            demo_accounts_enabled: false,
             auto_local_session: false,
             entra_enabled: false,
             entra_tenant_id: null,
@@ -129,8 +130,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    const isEntraUser = user?.auth_provider === "entra";
     setStoredToken(null);
     setUser(null);
+    if (isEntraUser && authConfig?.entra_enabled) {
+      void logoutEntra(authConfig).catch(() => {
+        // Fallback: local session already cleared
+      });
+    }
   };
 
   return (

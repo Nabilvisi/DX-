@@ -1,5 +1,6 @@
 import React from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -23,38 +24,40 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
 export const App: React.FC = () => {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route
-            path="/configure"
-            element={
-              <ProtectedRoute>
-                <UploadConfigurePage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/projects/:projectId/processing"
-            element={
-              <ProtectedRoute>
-                <PipelineProcessingPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/projects/:projectId/dashboard"
-            element={
-              <ProtectedRoute>
-                <DashboardPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route path="*" element={<Navigate to="/configure" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route
+              path="/configure"
+              element={
+                <ProtectedRoute>
+                  <UploadConfigurePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/projects/:projectId/processing"
+              element={
+                <ProtectedRoute>
+                  <PipelineProcessingPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/projects/:projectId/dashboard"
+              element={
+                <ProtectedRoute>
+                  <DashboardPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/configure" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 };
 

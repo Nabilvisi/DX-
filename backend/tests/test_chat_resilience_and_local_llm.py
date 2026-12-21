@@ -54,15 +54,17 @@ def test_chat_never_500_on_llm_failures_and_falls_back_to_rule_engine(
     project_id = _create_sample_project(client, pm_headers, "Anti-500 Resilience Tower")
 
     # 1. Timeout must NOT block on ThreadPoolExecutor shutdown and must fall back cleanly to 200
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "fake-openai-key")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "azure_openai")
+    monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", "https://shimizu-aoai.openai.azure.com")
+    monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", "fake-azure-key")
+    monkeypatch.setattr(settings, "AZURE_OPENAI_DEPLOYMENT", "gpt-4o-planie")
     monkeypatch.setattr(settings, "LLM_TIMEOUT_SECONDS", 0.2)
 
-    def slow_openai(system_prompt: str, message: str) -> str:
+    def slow_azure(system_prompt: str, message: str) -> str:
         time.sleep(5.0)
         return "too late"
 
-    monkeypatch.setattr(ai_engine, "_call_openai", slow_openai)
+    monkeypatch.setattr(ai_engine, "_call_azure_openai", slow_azure)
     t0 = time.perf_counter()
     r_timeout = client.post(
         f"/api/projects/{project_id}/chat",
@@ -139,7 +141,7 @@ def test_local_llm_openai_compatible_response_and_citations(
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "fake-openai")
 
     assert ai_engine.resolve_llm_provider() == "local_llm"
-    assert ai_engine._provider_candidate_order() == ["local_llm", "gemini", "openai", "rule_engine"]
+    assert ai_engine._provider_candidate_order() == ["local_llm", "rule_engine"]
 
     # Readiness reports local_llm as LIVE without leaking API key
     readiness = client.get("/api/system/readiness", headers=pm_headers)

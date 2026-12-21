@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { CheckSquare, ClipboardCheck, ShieldAlert, X } from "lucide-react";
+import { ClipboardCheck, ShieldAlert, X } from "lucide-react";
 import type { ProjectDashboardResponse, ReviewChecklistModel } from "../types/planie";
 
 interface Props {
@@ -25,10 +25,7 @@ export const HumanReviewModal: React.FC<Props> = ({
   submitting,
 }) => {
   const [reviewerName, setReviewerName] = useState(defaultReviewerName);
-  const [notes, setNotes] = useState(
-    data.latest_review?.notes ||
-      "Benchmarked against Shimizu Jakarta Grade-A historical data; tower crane coverage and contingency verified."
-  );
+  const [notes, setNotes] = useState(data.latest_review?.notes || "");
   const [checklist, setChecklist] = useState<ReviewChecklistModel>({
     substructure_duration_verified:
       data.latest_review?.checklist.substructure_duration_verified ?? false,
@@ -62,15 +59,6 @@ export const HumanReviewModal: React.FC<Props> = ({
 
   const toggleItem = (key: keyof ReviewChecklistModel) => {
     setChecklist((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const handleCheckAll = () => {
-    setChecklist({
-      substructure_duration_verified: true,
-      equipment_quantities_confirmed: true,
-      manpower_histogram_checked: true,
-      cost_contingency_reviewed: true,
-    });
   };
 
   const handleApprove = async (e: React.FormEvent) => {
@@ -138,14 +126,6 @@ export const HumanReviewModal: React.FC<Props> = ({
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
               Engineering Verification Checklist
             </span>
-            <button
-              type="button"
-              onClick={handleCheckAll}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-800"
-            >
-              <CheckSquare className="w-3.5 h-3.5" />
-              Verify All 4 Items
-            </button>
           </div>
 
           <div className="space-y-2.5">

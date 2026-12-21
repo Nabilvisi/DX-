@@ -76,6 +76,20 @@ class ProjectRun(Base):
     pilot_feedbacks: Mapped[list["PilotFeedback"]] = relationship(
         "PilotFeedback", back_populates="project", cascade="all, delete-orphan"
     )
+    members: Mapped[list["ProjectMember"]] = relationship(
+        "ProjectMember", back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("project_runs.id"), index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="members")
 
 
 class ProjectTask(Base):
@@ -92,6 +106,9 @@ class ProjectTask(Base):
     duration_weeks: Mapped[float] = mapped_column(Float, default=4.0, nullable=False)
     weight_pct: Mapped[float] = mapped_column(Float, default=10.0, nullable=False)
     percent_complete: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    predecessors_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    is_milestone: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    calendar_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     updated_by_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

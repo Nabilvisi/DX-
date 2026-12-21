@@ -57,19 +57,14 @@ def resolve_llm_provider() -> str:
         return "azure_openai" if _azure_openai_configured() else "rule_engine"
     if pref == "local_llm":
         return "local_llm" if _local_llm_configured() else "rule_engine"
-    if pref == "gemini":
-        return "gemini" if settings.GEMINI_API_KEY else "rule_engine"
-    if pref == "openai":
-        return "openai" if settings.OPENAI_API_KEY else "rule_engine"
-    # auto priority: azure_openai -> local_llm -> gemini -> openai -> rule_engine
+    if pref in ("gemini", "openai"):
+        logger.warning("public_llm_provider_blocked", extra={"requested_provider": pref})
+        return "rule_engine"
+    # auto priority (SEC05): azure_openai -> local_llm -> rule_engine (public cloud AI blocked)
     if _azure_openai_configured():
         return "azure_openai"
     if _local_llm_configured():
         return "local_llm"
-    if settings.GEMINI_API_KEY:
-        return "gemini"
-    if settings.OPENAI_API_KEY:
-        return "openai"
     return "rule_engine"
 
 
@@ -540,20 +535,14 @@ def _provider_candidate_order() -> list[str]:
         return (["azure_openai"] if _azure_openai_configured() else []) + ["rule_engine"]
     if pref == "local_llm":
         return (["local_llm"] if _local_llm_configured() else []) + ["rule_engine"]
-    if pref == "gemini":
-        return (["gemini"] if settings.GEMINI_API_KEY else []) + ["rule_engine"]
-    if pref == "openai":
-        return (["openai"] if settings.OPENAI_API_KEY else []) + ["rule_engine"]
+    if pref in ("gemini", "openai"):
+        return ["rule_engine"]
 
     order: list[str] = []
     if _azure_openai_configured():
         order.append("azure_openai")
     if _local_llm_configured():
         order.append("local_llm")
-    if settings.GEMINI_API_KEY:
-        order.append("gemini")
-    if settings.OPENAI_API_KEY:
-        order.append("openai")
     order.append("rule_engine")
     return order
 
@@ -584,8 +573,6 @@ def run_ai_chat(
         provider_calls = {
             "azure_openai": _call_azure_openai,
             "local_llm": _call_local_llm,
-            "gemini": _call_gemini,
-            "openai": _call_openai,
         }
         attempted_llm: list[str] = []
         last_error_class: str | None = None
@@ -600,7 +587,7 @@ def run_ai_chat(
                     if not isinstance(reply, str) or not reply.strip():
                         raise ValueError(f"Empty response from {candidate}.")
                     cleaned_reply = reply.strip()
-                    if candidate == "local_llm" and (
+                    if (
                         user_role == "cm" or bool(sanitized_ctx.get("cost_restricted"))
                     ) and "$" in cleaned_reply:
                         cleaned_reply = _deterministic_engineering_reply(message, sanitized_ctx, user_role)
@@ -692,10 +679,8 @@ def test_live_llm_connection() -> dict[str, Any]:
             reply = _run_with_timeout(_call_azure_openai, probe_timeout, "Respond concisely.", "Reply with the single word OK")
         elif provider == "local_llm":
             reply = _run_with_timeout(_call_local_llm, probe_timeout, "Respond concisely.", "Reply with the single word OK")
-        elif provider == "gemini":
-            reply = _run_with_timeout(_call_gemini, probe_timeout, "Respond concisely.", "Reply with the single word OK")
         else:
-            reply = _run_with_timeout(_call_openai, probe_timeout, "Respond concisely.", "Reply with the single word OK")
+            raise ValueError(f"Unsupported LLM provider '{provider}'.")
         return {
             "provider_used": provider,
             "success": bool(reply),

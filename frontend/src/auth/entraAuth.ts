@@ -91,3 +91,19 @@ export async function loginWithEntraRedirect(cfg: AuthConfigResponse): Promise<v
     scopes: [resolved.apiScope],
   });
 }
+
+export async function logoutEntra(cfg: AuthConfigResponse): Promise<void> {
+  const resolved = resolveEntraClientConfig(cfg);
+  if (!resolved) return;
+
+  const app = await initEntra(cfg);
+  if (!app) return;
+
+  const accounts = app.getAllAccounts();
+  if (accounts.length === 0) return;
+
+  await app.logoutRedirect({
+    account: accounts[0],
+    postLogoutRedirectUri: `${window.location.origin}/login`,
+  });
+}

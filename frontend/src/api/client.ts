@@ -248,7 +248,8 @@ export const api = {
     projectId: string,
     tasks: ProjectTaskRow[],
     mode?: ViewModeType,
-    asOfMonth?: number
+    asOfMonth?: number,
+    expectedVersion?: number
   ) => {
     const params = new URLSearchParams();
     if (mode) params.set("mode", mode);
@@ -256,7 +257,10 @@ export const api = {
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<ProjectDashboardResponse>(`/api/projects/${projectId}/tasks${qs}`, {
       method: "PATCH",
-      body: JSON.stringify({ tasks }),
+      body: JSON.stringify({
+        tasks,
+        ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+      }),
     });
   },
 

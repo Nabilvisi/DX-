@@ -9,6 +9,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from backend.security import sanitize_spreadsheet_cell
+
 MSPDI_NS = "http://schemas.microsoft.com/project"
 
 
@@ -21,22 +23,56 @@ def _parse_start_date(start_iso: str | None) -> datetime:
     return datetime(2026, 6, 1)
 
 
-def _task_dates(base_dt: datetime, start_week: int, duration_weeks: float) -> tuple[datetime, datetime]:
+def _task_dates(
+    base_dt: datetime,
+    start_week: int,
+    duration_weeks: float,
+    is_milestone: bool = False,
+) -> tuple[datetime, datetime]:
     offset_days = max(0, (max(1, int(start_week)) - 1) * 7)
-    span_days = max(1, round(max(0.5, float(duration_weeks)) * 7))
     s_dt = base_dt + timedelta(days=offset_days)
+    if is_milestone or float(duration_weeks) <= 0.0:
+        return s_dt, s_dt
+    span_days = max(1, round(max(0.5, float(duration_weeks)) * 7))
     f_dt = s_dt + timedelta(days=span_days)
     return s_dt, f_dt
+
+
+_EXPORT_LINK_TYPE_CODES: dict[str, int] = {
+    "FF": 0,
+    "FS": 1,
+    "SF": 2,
+    "SS": 3,
+}
+
+
+def _format_predecessor_summary(predecessors: list[dict[str, Any]] | None) -> str:
+    if not predecessors:
+        return ""
+    parts: list[str] = []
+    for p in predecessors:
+        wbs = str(p.get("predecessor_wbs") or "").strip()
+        if not wbs:
+            continue
+        ltype = str(p.get("link_type") or "FS").upper()
+        lag = float(p.get("lag_days") or 0.0)
+        lag_str = f"{lag:+g}d" if lag != 0.0 else ""
+        parts.append(f"{wbs} {ltype}{lag_str}".strip())
+    return "; ".join(parts)
 
 
 def export_mspdi_xml(
     dashboard_data: dict[str, Any],
     wbs_tasks: list[dict[str, Any]],
     project_start_date: str | None = None,
+    calendars: list[dict[str, Any]] | None = None,
 ) -> bytes:
-    """Serialize project tasks into valid Microsoft Project MSPDI XML (.xml)."""
+    """Serialize project tasks into valid Microsoft Project MSPDI XML (.xml) preserving real links, milestones, and calendars."""
     base_dt = _parse_start_date(project_start_date)
     title = str(dashboard_data.get("title") or "PLANIE Project Schedule")
+    is_draft = str(dashboard_data.get("review_status") or "draft").lower() != "approved"
+    status_label = "DRAFT" if is_draft else "APPROVED"
+    task_version = int(dashboard_data.get("task_version") or 1)
 
     ET.register_namespace("", MSPDI_NS)
     root = ET.Element(f"{{{MSPDI_NS}}}Project")
@@ -48,7 +84,12 @@ def export_mspdi_xml(
         return el
 
     task_spans = [
-        _task_dates(base_dt, int(t.get("start_week", 1)), float(t.get("duration_weeks", 1.0)))
+        _task_dates(
+            base_dt,
+            int(t.get("start_week", 1)),
+            float(t.get("duration_weeks", 1.0)),
+            is_milestone=bool(t.get("is_milestone")) or float(t.get("duration_weeks", 0.0)) <= 0.0,
+        )
         for t in wbs_tasks
     ]
     proj_start = min((s for s, _ in task_spans), default=base_dt)
@@ -57,6 +98,7 @@ def export_mspdi_xml(
     _sub(root, "SaveVersion", 14)
     _sub(root, "Name", title)
     _sub(root, "Title", title)
+    _sub(root, "Subject", f"{status_label} v{task_version}")
     _sub(root, "Author", "PLANIE — Shimizu Corporation Indonesia")
     _sub(root, "ScheduleFromStart", 1)
     _sub(root, "StartDate", proj_start.strftime("%Y-%m-%dT08:00:00"))
@@ -65,6 +107,49 @@ def export_mspdi_xml(
     _sub(root, "MinutesPerWeek", 2400)
     _sub(root, "DaysPerMonth", 20)
     _sub(root, "DurationFormat", 7)
+
+    cal_name_to_uid: dict[str, int] = {}
+    if calendars:
+        cals_el = _sub(root, "Calendars")
+        used_cal_uids: set[int] = set()
+        for idx, cal in enumerate(calendars, start=1):
+            raw_uid = cal.get("uid")
+            cal_uid = int(raw_uid) if str(raw_uid or "").isdigit() and int(raw_uid) not in used_cal_uids else idx
+            while cal_uid in used_cal_uids:
+                cal_uid += 1
+            used_cal_uids.add(cal_uid)
+            cal_name = str(cal.get("name") or f"Calendar {cal_uid}")
+            cal_name_to_uid[cal_name] = cal_uid
+
+            c_el = _sub(cals_el, "Calendar")
+            _sub(c_el, "UID", cal_uid)
+            _sub(c_el, "Name", cal_name)
+            _sub(c_el, "IsBaseCalendar", 1 if cal.get("is_base_calendar", True) else 0)
+
+            working_days = set(int(d) for d in (cal.get("working_days") or [2, 3, 4, 5, 6]))
+            wds_el = _sub(c_el, "WeekDays")
+            for day_type in range(1, 8):
+                wd_el = _sub(wds_el, "WeekDay")
+                _sub(wd_el, "DayType", day_type)
+                _sub(wd_el, "DayWorking", 1 if day_type in working_days else 0)
+
+            exceptions = cal.get("exceptions") or []
+            if exceptions:
+                excs_el = _sub(c_el, "Exceptions")
+                for ex in exceptions:
+                    ex_el = _sub(excs_el, "Exception")
+                    _sub(ex_el, "EnteredByOccurrences", 0)
+                    tp_el = _sub(ex_el, "TimePeriod")
+                    f_dt = str(ex.get("from_date") or "")[:10]
+                    t_dt = str(ex.get("to_date") or f_dt)[:10]
+                    _sub(tp_el, "FromDate", f"{f_dt}T00:00:00" if f_dt else "")
+                    _sub(tp_el, "ToDate", f"{t_dt}T23:59:00" if t_dt else "")
+                    _sub(ex_el, "Name", str(ex.get("name") or "Exception"))
+                    _sub(ex_el, "DayWorking", 1 if ex.get("day_working") else 0)
+
+        first_cal_uid = next(iter(cal_name_to_uid.values()), None)
+        if first_cal_uid is not None:
+            _sub(root, "CalendarUID", first_cal_uid)
 
     tasks_el = _sub(root, "Tasks")
 
@@ -81,41 +166,65 @@ def export_mspdi_xml(
     _sub(root_task, "Duration", f"PT{proj_hours}H0M0S")
     _sub(root_task, "DurationFormat", 7)
     _sub(root_task, "Summary", 1)
+    _sub(root_task, "Notes", f"PLANIE Export | Status: {status_label} | Revision: v{task_version}")
 
-    next_uid = 1
-    task_id = 1
-    # Group under work package Summary=1 headers while assigning clean sequential UIDs
-    ordered_pkgs = ["Substructure", "Superstructure", "Façade", "Finishing", "MEP"]
-    grouped: dict[str, list[dict[str, Any]]] = {p: [] for p in ordered_pkgs}
+    # Group by work package and order packages chronologically by earliest task start/sort_order
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for t in wbs_tasks:
         pkg = str(t.get("work_package") or "Superstructure")
-        if pkg not in grouped:
-            grouped[pkg] = []
-        grouped[pkg].append(t)
+        grouped.setdefault(pkg, []).append(t)
 
-    last_leaf_uid: int | None = None
-    pkg_counter = 0
-    for pkg_name, pkg_rows in grouped.items():
-        if not pkg_rows:
-            continue
-        pkg_counter += 1
+    ordered_groups = sorted(
+        grouped.items(),
+        key=lambda item: (
+            min(int(r.get("start_week", 1)) for r in item[1]),
+            min(int(r.get("sort_order", 0)) for r in item[1]),
+        ),
+    )
+
+    # Pass 1: assign sequential UIDs & IDs and map WBS -> UID for predecessor resolution
+    next_uid = 1
+    task_id = 1
+    wbs_to_uid: dict[str, int] = {}
+    plan_groups: list[tuple[int, str, int, int, list[tuple[int, int, int, dict[str, Any]]]]] = []
+    for pkg_idx, (pkg_name, pkg_rows) in enumerate(ordered_groups, start=1):
+        sum_uid = next_uid
+        sum_id = task_id
+        next_uid += 1
+        task_id += 1
+        leaf_entries: list[tuple[int, int, int, dict[str, Any]]] = []
+        for idx_in_pkg, t in enumerate(pkg_rows, start=1):
+            uid = next_uid
+            tid = task_id
+            next_uid += 1
+            task_id += 1
+            wbs_code = str(t.get("wbs_code") or f"{pkg_idx}.{idx_in_pkg}")
+            wbs_to_uid.setdefault(wbs_code, uid)
+            leaf_entries.append((uid, tid, idx_in_pkg, t))
+        plan_groups.append((pkg_idx, pkg_name, sum_uid, sum_id, leaf_entries))
+
+    # Pass 2: emit summary and leaf tasks with preserved links, milestones, and calendars
+    for pkg_idx, pkg_name, sum_uid, sum_id, leaf_entries in plan_groups:
+        pkg_rows = [entry[3] for entry in leaf_entries]
         pkg_spans = [
-            _task_dates(base_dt, int(t.get("start_week", 1)), float(t.get("duration_weeks", 1.0)))
+            _task_dates(
+                base_dt,
+                int(t.get("start_week", 1)),
+                float(t.get("duration_weeks", 1.0)),
+                is_milestone=bool(t.get("is_milestone")) or float(t.get("duration_weeks", 0.0)) <= 0.0,
+            )
             for t in pkg_rows
         ]
         p_start = min(s for s, _ in pkg_spans)
         p_finish = max(f for _, f in pkg_spans)
         p_hours = max(8, int(round(((p_finish - p_start).days / 7.0) * 40)))
 
-        sum_uid = next_uid
-        next_uid += 1
         sum_task = _sub(tasks_el, "Task")
         _sub(sum_task, "UID", sum_uid)
-        _sub(sum_task, "ID", task_id)
-        task_id += 1
+        _sub(sum_task, "ID", sum_id)
         _sub(sum_task, "Name", f"{pkg_name} Package")
-        _sub(sum_task, "WBS", str(pkg_counter))
-        _sub(sum_task, "OutlineNumber", str(pkg_counter))
+        _sub(sum_task, "WBS", str(pkg_idx))
+        _sub(sum_task, "OutlineNumber", str(pkg_idx))
         _sub(sum_task, "OutlineLevel", 1)
         _sub(sum_task, "Start", p_start.strftime("%Y-%m-%dT08:00:00"))
         _sub(sum_task, "Finish", p_finish.strftime("%Y-%m-%dT17:00:00"))
@@ -123,19 +232,16 @@ def export_mspdi_xml(
         _sub(sum_task, "DurationFormat", 7)
         _sub(sum_task, "Summary", 1)
 
-        prev_pkg_leaf_uid: int | None = None
-        for idx_in_pkg, t in enumerate(pkg_rows, start=1):
-            s_dt, f_dt = _task_dates(base_dt, int(t.get("start_week", 1)), float(t.get("duration_weeks", 1.0)))
-            work_hours = max(8, int(round(float(t.get("duration_weeks", 1.0)) * 5.0 * 8.0)))
-            wbs_code = str(t.get("wbs_code") or f"{pkg_counter}.{idx_in_pkg}")
+        for uid, tid, idx_in_pkg, t in leaf_entries:
+            is_ms = bool(t.get("is_milestone")) or float(t.get("duration_weeks", 0.0)) <= 0.0
+            s_dt, f_dt = _task_dates(base_dt, int(t.get("start_week", 1)), float(t.get("duration_weeks", 1.0)), is_milestone=is_ms)
+            work_hours = 0 if is_ms else max(8, int(round(float(t.get("duration_weeks", 1.0)) * 5.0 * 8.0)))
+            wbs_code = str(t.get("wbs_code") or f"{pkg_idx}.{idx_in_pkg}")
             pct = min(100, max(0, int(round(float(t.get("percent_complete", 0.0))))))
 
-            uid = next_uid
-            next_uid += 1
             t_el = _sub(tasks_el, "Task")
             _sub(t_el, "UID", uid)
-            _sub(t_el, "ID", task_id)
-            task_id += 1
+            _sub(t_el, "ID", tid)
             _sub(t_el, "Name", str(t.get("task_name") or f"Activity {wbs_code}"))
             _sub(t_el, "WBS", wbs_code)
             _sub(t_el, "OutlineNumber", wbs_code)
@@ -145,19 +251,26 @@ def export_mspdi_xml(
             _sub(t_el, "Duration", f"PT{work_hours}H0M0S")
             _sub(t_el, "DurationFormat", 7)
             _sub(t_el, "PercentComplete", pct)
+            _sub(t_el, "Milestone", 1 if is_ms else 0)
             _sub(t_el, "Summary", 0)
+            cal_name = str(t.get("calendar_name") or "")
+            if cal_name and cal_name in cal_name_to_uid:
+                _sub(t_el, "CalendarUID", cal_name_to_uid[cal_name])
             _sub(t_el, "Notes", f"Work Package: {pkg_name} | Weight: {float(t.get('weight_pct', 0.0)):.2f}%")
 
-            pred_uid = prev_pkg_leaf_uid if prev_pkg_leaf_uid is not None else last_leaf_uid
-            if pred_uid is not None:
+            for link in t.get("predecessors") or []:
+                pred_wbs = str(link.get("predecessor_wbs") or "").strip()
+                pred_uid = wbs_to_uid.get(pred_wbs)
+                if pred_uid is None or pred_uid == uid:
+                    continue
+                ltype = str(link.get("link_type") or "FS").upper()
+                type_code = _EXPORT_LINK_TYPE_CODES.get(ltype, 1)
+                lag_tenths = int(round(float(link.get("lag_days") or 0.0) * 4800))
                 pred = _sub(t_el, "PredecessorLink")
                 _sub(pred, "PredecessorUID", pred_uid)
-                _sub(pred, "Type", 1)
+                _sub(pred, "Type", type_code)
                 _sub(pred, "CrossProject", 0)
-                _sub(pred, "LinkLag", 0)
-
-            prev_pkg_leaf_uid = uid
-            last_leaf_uid = uid
+                _sub(pred, "LinkLag", lag_tenths)
 
     ET.indent(root, space="  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -206,7 +319,9 @@ def export_schedule_excel(
     ws_kpi.title = "Project KPIs"
     ws_kpi.merge_cells("A1:C1")
     t_cell = ws_kpi["A1"]
-    t_cell.value = f"PLANIE — {dashboard_data.get('title', 'Project Estimation')} ({active_mode.upper()} Mode)"
+    is_draft = str(dashboard_data.get("review_status") or "draft").lower() != "approved"
+    rev_tag = f"{'DRAFT' if is_draft else 'APPROVED'} | v{int(dashboard_data.get('task_version') or 1)}"
+    t_cell.value = f"PLANIE — {dashboard_data.get('title', 'Project Estimation')} ({active_mode.upper()} Mode | {rev_tag})"
     t_cell.font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
     t_cell.fill = navy_fill
     t_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -239,7 +354,7 @@ def export_schedule_excel(
     for idx, (label, val, note) in enumerate(kpi_rows, start=3):
         ws_kpi.row_dimensions[idx].height = 20
         for c_idx, cell_val in enumerate((label, val, note), start=1):
-            c = ws_kpi.cell(row=idx, column=c_idx, value=cell_val)
+            c = ws_kpi.cell(row=idx, column=c_idx, value=sanitize_spreadsheet_cell(cell_val))
             c.font = Font(name="Calibri", size=10, bold=(c_idx == 1), color="0F172A")
             c.border = border
             if idx % 2 == 0:
@@ -260,6 +375,9 @@ def export_schedule_excel(
         "Duration (Weeks)",
         "Weight (%)",
         "% Complete",
+        "Predecessors",
+        "Milestone",
+        "Calendar",
     ]
     _style_header(ws_wbs, wbs_headers, row_idx=1)
     ws_wbs.freeze_panes = "A2"
@@ -267,8 +385,9 @@ def export_schedule_excel(
     for r_idx, t in enumerate(wbs_tasks, start=2):
         ws_wbs.row_dimensions[r_idx].height = 20
         s_w = int(t.get("start_week", 1))
-        d_w = float(t.get("duration_weeks", 1.0))
-        s_dt, f_dt = _task_dates(base_dt, s_w, d_w)
+        is_ms = bool(t.get("is_milestone")) or float(t.get("duration_weeks", 0.0)) <= 0.0
+        d_w = 0.0 if is_ms else float(t.get("duration_weeks", 1.0))
+        s_dt, f_dt = _task_dates(base_dt, s_w, d_w, is_milestone=is_ms)
         row_vals = [
             str(t.get("wbs_code") or r_idx - 1),
             str(t.get("task_name") or ""),
@@ -279,9 +398,12 @@ def export_schedule_excel(
             round(d_w, 1),
             round(float(t.get("weight_pct", 0.0)), 2),
             round(float(t.get("percent_complete", 0.0)), 1),
+            _format_predecessor_summary(t.get("predecessors")),
+            "Yes" if is_ms else "No",
+            str(t.get("calendar_name") or ""),
         ]
         for c_idx, v in enumerate(row_vals, start=1):
-            c = ws_wbs.cell(row=r_idx, column=c_idx, value=v)
+            c = ws_wbs.cell(row=r_idx, column=c_idx, value=sanitize_spreadsheet_cell(v))
             c.font = Font(name="Calibri", size=10, color="0F172A")
             c.border = border
             if r_idx % 2 == 1:
@@ -316,7 +438,7 @@ def export_schedule_excel(
             cf = cf_by_month.get(m_idx, {})
             row_vals.extend([cf.get("monthly_outflow_millions", 0.0), cf.get("cumulative_cash_millions", 0.0)])
         for c_idx, v in enumerate(row_vals, start=1):
-            c = ws_sc.cell(row=r_idx, column=c_idx, value=v)
+            c = ws_sc.cell(row=r_idx, column=c_idx, value=sanitize_spreadsheet_cell(v))
             c.font = Font(name="Calibri", size=10, color="0F172A")
             c.border = border
             if r_idx % 2 == 1:
@@ -338,7 +460,7 @@ def export_schedule_excel(
                 cat.get("amount_usd"),
             ]
             for c_idx, v in enumerate(vals, start=1):
-                c = ws_cost.cell(row=r_idx, column=c_idx, value=v)
+                c = ws_cost.cell(row=r_idx, column=c_idx, value=sanitize_spreadsheet_cell(v))
                 c.font = Font(name="Calibri", size=10, color="0F172A")
                 c.border = border
                 if r_idx % 2 == 1:

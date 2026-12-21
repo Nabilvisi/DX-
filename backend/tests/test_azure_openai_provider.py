@@ -40,7 +40,7 @@ def test_azure_openai_auto_priority_and_explicit_mode(
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "fake-openai")
 
     assert ai_engine.resolve_llm_provider() == "azure_openai"
-    assert ai_engine._provider_candidate_order() == ["azure_openai", "gemini", "openai", "rule_engine"]
+    assert ai_engine._provider_candidate_order() == ["azure_openai", "rule_engine"]
 
     # Readiness reports azure_openai as LIVE for both LLM and Vision without leaking key
     readiness_resp = client.get("/api/system/readiness", headers=pm_headers)
@@ -130,8 +130,8 @@ def test_azure_openai_graceful_fallback_and_vision(monkeypatch) -> None:
         "matched_benchmarks": [],
     }
     res = ai_engine.run_ai_chat("Why 2 cranes?", ctx, user_role="pm")
-    assert res.provider_used == "gemini"
-    assert "Gemini fallback" in res.text
+    assert res.provider_used == "rule_engine"
+    assert res.fallback_used is True
 
     # Vision extraction uses Azure OpenAI when configured
     def ok_vision_post(url: str, headers: dict[str, Any] | None = None, json: dict[str, Any] | None = None, timeout: float | None = None):

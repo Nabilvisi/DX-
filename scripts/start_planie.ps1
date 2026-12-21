@@ -215,7 +215,7 @@ Start-Process -FilePath $PythonExe `
 
 Write-Host "[UI] Launching Vite Frontend on http://127.0.0.1:5173 ..." -ForegroundColor Green
 Start-Process -FilePath "powershell.exe" `
-    -ArgumentList "-NoExit", "-Command", "`$env:PATH = '$NodeRoot;' + `$env:PATH; Set-Location '$PlanieRoot\frontend'; npm run dev" `
+    -ArgumentList "-NoExit", "-Command", "`$env:PATH = '$NodeRoot;' + `$env:PATH; Set-Location '$PlanieRoot\frontend'; npm.cmd run dev" `
     -WorkingDirectory (Join-Path $PlanieRoot "frontend")
 
 # 6. Wait for /api/health before opening browser

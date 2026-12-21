@@ -51,7 +51,7 @@ def test_human_review_gate_and_pptx_export(
         f"/api/projects/{project_id}/review",
         headers=pm_headers,
         json={
-            "reviewer_name": "Nabil Visi Samawi",
+            "reviewer_name": "Synthetic PM Reviewer",
             "checklist": {
                 "substructure_duration_verified": True,
                 "equipment_quantities_confirmed": True,
@@ -69,7 +69,7 @@ def test_human_review_gate_and_pptx_export(
         f"/api/projects/{project_id}/review",
         headers=pm_headers,
         json={
-            "reviewer_name": "Nabil Visi Samawi",
+            "reviewer_name": "Synthetic PM Reviewer",
             "checklist": {
                 "substructure_duration_verified": True,
                 "equipment_quantities_confirmed": True,
