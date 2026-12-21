@@ -669,19 +669,36 @@ def build_dashboard_response(
 
 @router.get("", response_model=list[ProjectSummaryItem])
 def list_projects(
+    response: Response,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    project_type: Annotated[str | None, Query(max_length=80)] = None,
+    review_status: Annotated[str | None, Query(pattern="^(draft|approved)$")] = None,
+    include_archived: Annotated[bool, Query()] = False,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[ProjectSummaryItem]:
     role: RoleType = current_user.role  # type: ignore[assignment]
     allowed_modes = ROLE_ALLOWED_MODES[role]
     member_proj_ids = db.query(ProjectMember.project_id).filter(ProjectMember.user_id == current_user.id)
-    rows = (
-        db.query(ProjectRun)
-        .filter((ProjectRun.created_by_id == current_user.id) | (ProjectRun.id.in_(member_proj_ids)))
-        .order_by(ProjectRun.created_at.desc())
-        .limit(20)
-        .all()
+    query = db.query(ProjectRun).filter(
+        (ProjectRun.created_by_id == current_user.id) | (ProjectRun.id.in_(member_proj_ids))
     )
+    if not include_archived:
+        query = query.filter(ProjectRun.is_archived.is_(False))
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        query = query.filter((ProjectRun.title.ilike(pattern)) | (ProjectRun.client_name.ilike(pattern)))
+    if project_type and project_type.strip():
+        query = query.filter(ProjectRun.project_type == project_type.strip())
+    if review_status:
+        query = query.filter(ProjectRun.review_status == review_status)
+
+    total_count = query.count()
+    response.headers["X-Total-Count"] = str(total_count)
+
+    rows = query.order_by(ProjectRun.created_at.desc()).offset(offset).limit(limit).all()
     results: list[ProjectSummaryItem] = []
     for r in rows:
         mode_val: ViewModeType = (
@@ -697,10 +714,111 @@ def list_projects(
                 target_duration_months=r.target_duration_months,
                 selected_mode=mode_val,
                 review_status=r.review_status,  # type: ignore[arg-type]
+                is_archived=bool(r.is_archived),
+                archived_at=r.archived_at,
                 created_at=r.created_at,
             )
         )
     return results
+
+
+@router.post("/{project_id}/archive", response_model=ProjectSummaryItem)
+def archive_project(
+    project_id: str,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ProjectSummaryItem:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
+
+    proj.is_archived = True
+    proj.archived_at = datetime.now(timezone.utc)
+    _record_audit(db, proj.id, pm_user, "PROJECT_ARCHIVED", {"title": proj.title})
+    db.commit()
+    db.refresh(proj)
+
+    role: RoleType = pm_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES[role]
+    mode_val: ViewModeType = (
+        proj.selected_mode if proj.selected_mode in allowed_modes else ROLE_DEFAULT_MODE[role]  # type: ignore[assignment]
+    )
+    return ProjectSummaryItem(
+        id=proj.id,
+        title=proj.title,
+        client_name=proj.client_name,
+        project_type=proj.project_type,
+        gfa_sqm=proj.gfa_sqm,
+        target_duration_months=proj.target_duration_months,
+        selected_mode=mode_val,
+        review_status=proj.review_status,  # type: ignore[arg-type]
+        is_archived=bool(proj.is_archived),
+        archived_at=proj.archived_at,
+        created_at=proj.created_at,
+    )
+
+
+@router.post("/{project_id}/unarchive", response_model=ProjectSummaryItem)
+def unarchive_project(
+    project_id: str,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ProjectSummaryItem:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
+
+    proj.is_archived = False
+    proj.archived_at = None
+    _record_audit(db, proj.id, pm_user, "PROJECT_UNARCHIVED", {"title": proj.title})
+    db.commit()
+    db.refresh(proj)
+
+    role: RoleType = pm_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES[role]
+    mode_val: ViewModeType = (
+        proj.selected_mode if proj.selected_mode in allowed_modes else ROLE_DEFAULT_MODE[role]  # type: ignore[assignment]
+    )
+    return ProjectSummaryItem(
+        id=proj.id,
+        title=proj.title,
+        client_name=proj.client_name,
+        project_type=proj.project_type,
+        gfa_sqm=proj.gfa_sqm,
+        target_duration_months=proj.target_duration_months,
+        selected_mode=mode_val,
+        review_status=proj.review_status,  # type: ignore[arg-type]
+        is_archived=bool(proj.is_archived),
+        archived_at=proj.archived_at,
+        created_at=proj.created_at,
+    )
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(
+    project_id: str,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
+
+    deleted_title = proj.title
+    db.delete(proj)
+    db.flush()
+    _record_audit(
+        db,
+        None,
+        pm_user,
+        "PROJECT_DELETED",
+        {"deleted_project_id": project_id, "title": deleted_title},
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
