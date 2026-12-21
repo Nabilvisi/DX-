@@ -471,6 +471,8 @@ export interface PilotSummaryResponse {
   pm_target_met: boolean;
   tender_pm_target_met: boolean;
   avg_ai_run_seconds: number;
+  avg_time_to_first_output_seconds: number;
+  avg_time_to_review_ready_minutes: number;
   ai_sla_met: boolean;
   avg_time_saved_pct: number;
   avg_ai_share_pct: number;

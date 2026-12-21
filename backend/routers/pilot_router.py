@@ -32,6 +32,8 @@ def get_pilot_summary(
             pm_target_met=False,
             tender_pm_target_met=False,
             avg_ai_run_seconds=0.0,
+            avg_time_to_first_output_seconds=0.0,
+            avg_time_to_review_ready_minutes=0.0,
             ai_sla_met=False,
             avg_time_saved_pct=0.0,
             avg_ai_share_pct=0.0,
@@ -46,6 +48,7 @@ def get_pilot_summary(
     tender_pm_names = {r.reviewer_name.strip().lower() for r in rows if r.reviewer_role == "tender_pm"}
 
     avg_ai_s = sum(r.ai_run_seconds for r in rows) / len(rows)
+    avg_review_ready_min = sum((r.ai_run_seconds / 60.0) + r.human_review_minutes for r in rows) / len(rows)
 
     saved_pcts: list[float] = []
     ai_shares: list[float] = []
@@ -75,6 +78,8 @@ def get_pilot_summary(
         pm_target_met=(len(pm_names) >= 3),
         tender_pm_target_met=(len(tender_pm_names) >= 3),
         avg_ai_run_seconds=round(avg_ai_s, 2),
+        avg_time_to_first_output_seconds=round(avg_ai_s, 2),
+        avg_time_to_review_ready_minutes=round(avg_review_ready_min, 2),
         ai_sla_met=(avg_ai_s < float(settings.PIPELINE_SLA_SECONDS)),
         avg_time_saved_pct=round(sum(saved_pcts) / len(saved_pcts), 1),
         avg_ai_share_pct=round(sum(ai_shares) / len(ai_shares), 1),
@@ -107,7 +112,9 @@ def export_pilot_csv(
             "reviewer_name",
             "reviewer_role",
             "ai_run_seconds",
+            "time_to_first_output_seconds",
             "human_review_minutes",
+            "time_to_review_ready_minutes",
             "baseline_manual_hours",
             "time_saved_pct",
             "accuracy_score_1_to_5",
@@ -118,6 +125,7 @@ def export_pilot_csv(
         ]
     )
     for fb, proj_title in rows:
+        review_ready_min = round((fb.ai_run_seconds / 60.0) + fb.human_review_minutes, 2)
         total_h = (fb.ai_run_seconds / 3600.0) + (fb.human_review_minutes / 60.0)
         saved_pct = round(max(0.0, (1.0 - total_h / max(0.5, fb.baseline_manual_hours)) * 100.0), 1)
         writer.writerow(
@@ -128,7 +136,9 @@ def export_pilot_csv(
                 sanitize_spreadsheet_cell(fb.reviewer_name),
                 sanitize_spreadsheet_cell(fb.reviewer_role),
                 fb.ai_run_seconds,
+                fb.ai_run_seconds,
                 fb.human_review_minutes,
+                review_ready_min,
                 fb.baseline_manual_hours,
                 saved_pct,
                 fb.accuracy_score_1_to_5,
