@@ -133,6 +133,8 @@ class ProjectSummaryItem(BaseModel):
     target_duration_months: int
     selected_mode: ViewModeType
     review_status: Literal["draft", "approved"]
+    is_archived: bool = False
+    archived_at: datetime | None = None
     created_at: datetime
 
 
