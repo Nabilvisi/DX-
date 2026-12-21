@@ -195,7 +195,83 @@ export const api = {
     });
   },
 
-  listProjects: () => apiFetch<ProjectSummaryItem[]>("/api/projects"),
+  listProjects: (params?: {
+    q?: string;
+    project_type?: string;
+    review_status?: "draft" | "approved" | "";
+    include_archived?: boolean;
+    offset?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.project_type) qs.set("project_type", params.project_type);
+    if (params?.review_status) qs.set("review_status", params.review_status);
+    if (params?.include_archived) qs.set("include_archived", "true");
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<ProjectSummaryItem[]>(`/api/projects${suffix}`);
+  },
+
+  listProjectsPaged: async (params?: {
+    q?: string;
+    project_type?: string;
+    review_status?: "draft" | "approved" | "";
+    include_archived?: boolean;
+    offset?: number;
+    limit?: number;
+  }): Promise<{ items: ProjectSummaryItem[]; totalCount: number }> => {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.project_type) qs.set("project_type", params.project_type);
+    if (params?.review_status) qs.set("review_status", params.review_status);
+    if (params?.include_archived) qs.set("include_archived", "true");
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const token = getStoredToken();
+    const res = await fetch(`/api/projects${suffix}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let detail = `Request failed (${res.status})`;
+      try {
+        const body = await res.json();
+        detail = body.detail || detail;
+      } catch {
+        // ignore JSON parse error
+      }
+      throw new Error(detail);
+    }
+    const items = (await res.json()) as ProjectSummaryItem[];
+    const totalRaw = Number(res.headers.get("X-Total-Count") ?? items.length);
+    return { items, totalCount: Number.isFinite(totalRaw) ? totalRaw : items.length };
+  },
+
+  archiveProject: (projectId: string) =>
+    apiFetch<ProjectSummaryItem>(`/api/projects/${projectId}/archive`, { method: "POST" }),
+
+  unarchiveProject: (projectId: string) =>
+    apiFetch<ProjectSummaryItem>(`/api/projects/${projectId}/unarchive`, { method: "POST" }),
+
+  deleteProject: async (projectId: string): Promise<void> => {
+    const token = getStoredToken();
+    const res = await fetch(`/api/projects/${projectId}`, {
+      method: "DELETE",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let detail = `Delete failed (${res.status})`;
+      try {
+        const body = await res.json();
+        detail = body.detail || detail;
+      } catch {
+        // ignore JSON parse error
+      }
+      throw new Error(detail);
+    }
+  },
 
   createProjectWithProgress: (
     formData: FormData,

@@ -457,7 +457,7 @@ export const DashboardPage: React.FC = () => {
             })}
           </div>
 
-          <div className="text-slate-300 flex items-center gap-2">
+          <div className="text-slate-300 flex flex-wrap items-center gap-2">
             <Database className="w-3.5 h-3.5 text-cyan-400" />
             <span>
               SharePoint Benchmark Match:{" "}
@@ -466,6 +466,16 @@ export const DashboardPage: React.FC = () => {
                 {data.matched_benchmarks[0]?.similarity_pct}%)
               </strong>
             </span>
+            {data.matched_benchmarks[0]?.is_weak_match && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                Weak Match (&lt;70%)
+              </span>
+            )}
+            {data.matched_benchmarks[0]?.has_defaulted_fields && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/40">
+                Contains Defaults ({data.matched_benchmarks[0]?.defaulted_fields?.length ?? 0})
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -512,11 +522,23 @@ export const DashboardPage: React.FC = () => {
               {data.matched_benchmarks.map((b) => (
                 <div
                   key={b.project_code}
-                  className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1"
+                  className={`p-3 rounded-xl border space-y-1.5 ${
+                    b.is_weak_match
+                      ? "bg-amber-50/70 border-amber-200"
+                      : "bg-slate-50 border-slate-200/80"
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-teal-700">{b.project_code}</span>
-                    <span className="text-[11px] font-extrabold px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 tabular-nums">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-bold text-teal-700 truncate">{b.project_code}</span>
+                    <span
+                      className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded tabular-nums shrink-0 ${
+                        b.is_weak_match
+                          ? "bg-amber-200 text-amber-900"
+                          : b.match_quality === "moderate"
+                            ? "bg-sky-100 text-sky-800"
+                            : "bg-teal-100 text-teal-800"
+                      }`}
+                    >
                       {b.similarity_pct}% match
                     </span>
                   </div>
@@ -527,6 +549,23 @@ export const DashboardPage: React.FC = () => {
                       ? ` • $${b.unit_cost_usd_per_sqm.toLocaleString()}/m²`
                       : ""}
                   </div>
+                  {(b.is_weak_match || b.has_defaulted_fields) && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {b.is_weak_match && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                          Weak Match
+                        </span>
+                      )}
+                      {b.has_defaulted_fields && (
+                        <span
+                          title={`Defaulted fields: ${(b.defaulted_fields || []).join(", ")}`}
+                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200"
+                        >
+                          {b.defaulted_fields?.length || 0} defaulted field(s)
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
