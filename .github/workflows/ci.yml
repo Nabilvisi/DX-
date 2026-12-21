@@ -16,8 +16,57 @@ jobs:
           python-version: "3.12"
       - name: Install backend dependencies
         run: pip install -r backend/requirements.txt
-      - name: Run pytest suite
+      - name: Run pytest suite (SQLite)
         run: pytest backend/tests -q
+
+  backend-postgres16:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: planie
+          POSTGRES_PASSWORD: planie
+          POSTGRES_DB: planie_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U planie -d planie_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PostgreSQL client tools & backend dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          pip install -r backend/requirements.txt
+      - name: Verify Alembic upgrade head on PostgreSQL 16
+        env:
+          DATABASE_URL: postgresql+psycopg://planie:planie@127.0.0.1:5432/planie_test
+        run: alembic -c backend/alembic.ini upgrade head
+      - name: Run pytest suite (PostgreSQL 16)
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://planie:planie@127.0.0.1:5432/planie_test
+        run: pytest backend/tests -q
+      - name: Verify pg_dump/pg_restore and DB06 reconciliation parity
+        env:
+          PGPASSWORD: planie
+        run: |
+          python backend/scripts/db_reconciliation.py \
+            --database-url postgresql+psycopg://planie:planie@127.0.0.1:5432/planie_test \
+            --output /tmp/pg16_baseline.json
+          pg_dump -h 127.0.0.1 -U planie -Fc -d planie_test -f /tmp/planie_test.dump
+          psql -h 127.0.0.1 -U planie -d postgres -c "CREATE DATABASE planie_restore;"
+          pg_restore -h 127.0.0.1 -U planie -d planie_restore --no-owner --no-acl /tmp/planie_test.dump
+          python backend/scripts/db_reconciliation.py \
+            --database-url postgresql+psycopg://planie:planie@127.0.0.1:5432/planie_restore \
+            --fix-sequences \
+            --compare /tmp/pg16_baseline.json
 
   frontend-build:
     runs-on: ubuntu-latest

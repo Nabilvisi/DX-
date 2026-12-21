@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+import os
 from pathlib import Path
 import pytest
+from sqlalchemy import text
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -10,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 import backend.database as database_mod
 from backend.auth import reset_entra_cache, seed_demo_users
 from backend.config import settings
-from backend.database import Base, get_db
+from backend.database import Base, build_engine, get_db
 import backend.main as main_mod
 from backend.main import app
 from backend.security import rate_limiter
@@ -39,14 +41,26 @@ def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
-    test_db_path = tmp_path / "test_planie.db"
-    test_engine = create_engine(
-        f"sqlite:///{test_db_path.as_posix()}",
-        connect_args={"check_same_thread": False},
-        future=True,
-    )
+    test_db_url = (os.getenv("TEST_DATABASE_URL") or "").strip()
+    is_postgres = test_db_url.lower().startswith("postgresql")
+
+    if is_postgres:
+        test_engine = build_engine(test_db_url)
+        Base.metadata.create_all(bind=test_engine)
+        table_names = ", ".join(f'"{t.name}"' for t in reversed(Base.metadata.sorted_tables))
+        if table_names:
+            with test_engine.begin() as conn:
+                conn.execute(text(f"TRUNCATE TABLE {table_names} RESTART IDENTITY CASCADE"))
+    else:
+        test_db_path = tmp_path / "test_planie.db"
+        test_engine = create_engine(
+            f"sqlite:///{test_db_path.as_posix()}",
+            connect_args={"check_same_thread": False},
+            future=True,
+        )
+        Base.metadata.create_all(bind=test_engine)
+
     TestingSessionLocal = sessionmaker(bind=test_engine, autoflush=False, autocommit=False, expire_on_commit=False)
-    Base.metadata.create_all(bind=test_engine)
 
     db = TestingSessionLocal()
     try:

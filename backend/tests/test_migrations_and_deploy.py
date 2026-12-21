@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import create_engine
+import pytest
+from sqlalchemy import create_engine, text
 import yaml
 
 from backend.config import BACKEND_DIR, PLANIE_ROOT, Settings
@@ -31,6 +34,55 @@ def test_alembic_upgrade_matches_sqlalchemy_metadata(tmp_path: Path) -> None:
             assert diffs == [], f"Unexpected Alembic schema drift: {diffs}"
     finally:
         eng.dispose()
+
+
+def _with_pg_search_path(db_url: str, schema: str) -> str:
+    parsed = urlparse(db_url)
+    query_items = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "options"]
+    query_items.append(("options", f"-csearch_path={schema}"))
+    return urlunparse(parsed._replace(query=urlencode(query_items)))
+
+
+def test_alembic_upgrade_matches_sqlalchemy_metadata_postgres() -> None:
+    pg_url = (os.getenv("TEST_DATABASE_URL") or "").strip()
+    if not pg_url.lower().startswith("postgresql"):
+        pytest.skip("TEST_DATABASE_URL not set to a PostgreSQL DSN")
+
+    schema_name = "alembic_parity_check"
+    admin_eng = create_engine(pg_url)
+    try:
+        with admin_eng.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+            conn.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+    finally:
+        admin_eng.dispose()
+
+    scoped_url = _with_pg_search_path(pg_url, schema_name)
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", scoped_url.replace("%", "%%"))
+    command.upgrade(cfg, "head")
+
+    scoped_eng = create_engine(scoped_url)
+    try:
+        with scoped_eng.connect() as conn:
+            mc = MigrationContext.configure(
+                conn,
+                opts={"compare_type": False, "include_schemas": False},
+            )
+            diffs = compare_metadata(mc, Base.metadata)
+            assert diffs == [], f"Unexpected PostgreSQL Alembic schema drift: {diffs}"
+
+        # Verify clean downgrade -> re-upgrade cycle on PostgreSQL 16
+        command.downgrade(cfg, "base")
+        command.upgrade(cfg, "head")
+    finally:
+        scoped_eng.dispose()
+        cleanup_eng = create_engine(pg_url)
+        try:
+            with cleanup_eng.begin() as conn:
+                conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+        finally:
+            cleanup_eng.dispose()
 
 
 def test_docker_compose_and_env_examples_complete() -> None:
