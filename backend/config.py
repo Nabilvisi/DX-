@@ -49,11 +49,13 @@ class Settings(BaseSettings):
     )
 
     # AI / LLM Configuration
-    LLM_PROVIDER: Literal["auto", "azure_openai", "local_llm", "gemini", "openai", "rule_engine"] = "auto"
+    AI_POLICY_MODE: Literal["local_only", "enterprise_approved"] = "local_only"
+    LLM_PROVIDER: Literal["auto", "local_llm", "azure_openai", "rule_engine"] = "auto"
     AZURE_OPENAI_ENDPOINT: str | None = None
     AZURE_OPENAI_API_KEY: str | None = None
     AZURE_OPENAI_DEPLOYMENT: str | None = None
     AZURE_OPENAI_API_VERSION: str = "2024-10-21"
+    # Kept only so legacy environment variables do not crash startup; always ignored by AI/vision services.
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = Field(
         default="gemini-4-hydrogen",
@@ -65,9 +67,19 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("OPENAI_MODEL", "PLANIE_OPENAI_MODEL"),
     )
     LOCAL_LLM_BASE_URL: str = ""
-    LOCAL_LLM_MODEL: str = "phi-4-mini"
+    LOCAL_LLM_MODEL: str = "qwen2.5:3b"
+    LOCAL_VISION_MODEL: str = "gemma3:4b"
     LOCAL_LLM_API_KEY: str = "local"
+    LLM_NUM_CTX: int = 4096
+    AI_MAX_CONCURRENCY: int = 1
+    AI_KILL_SWITCH: bool = False
     LLM_TIMEOUT_SECONDS: float = 30.0
+
+    # Shared State / Serving / Outbox
+    REDIS_URL: str = ""
+    WEB_CONCURRENCY: int = 1
+    SERVE_FRONTEND_DIST: bool = False
+    OUTBOX_SYNC_FALLBACK: bool = True
 
     # Microsoft Graph / SharePoint Configuration
     SHAREPOINT_TENANT_ID: str | None = None

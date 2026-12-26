@@ -258,6 +258,7 @@ def export_mspdi_xml(
                 _sub(t_el, "CalendarUID", cal_name_to_uid[cal_name])
             _sub(t_el, "Notes", f"Work Package: {pkg_name} | Weight: {float(t.get('weight_pct', 0.0)):.2f}%")
 
+            seen_links: set[tuple[int, int, int]] = set()
             for link in t.get("predecessors") or []:
                 pred_wbs = str(link.get("predecessor_wbs") or "").strip()
                 pred_uid = wbs_to_uid.get(pred_wbs)
@@ -266,6 +267,10 @@ def export_mspdi_xml(
                 ltype = str(link.get("link_type") or "FS").upper()
                 type_code = _EXPORT_LINK_TYPE_CODES.get(ltype, 1)
                 lag_tenths = int(round(float(link.get("lag_days") or 0.0) * 4800))
+                link_key = (pred_uid, type_code, lag_tenths)
+                if link_key in seen_links:
+                    continue
+                seen_links.add(link_key)
                 pred = _sub(t_el, "PredecessorLink")
                 _sub(pred, "PredecessorUID", pred_uid)
                 _sub(pred, "Type", type_code)

@@ -90,5 +90,5 @@ def test_frontend_and_docs_app01_qa01_cleanups() -> None:
     assert (REPO_ROOT / "frontend" / "src" / "components" / "ErrorBoundary.tsx").is_file()
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    for legacy_name in ("Nabil Visi Samawi", "Astiti Dana Oktaviani", "Shafa Nabiila Putri Melson"):
-        assert legacy_name not in readme
+    for neutral_title in ("Project Manager", "Construction Manager", "Procurement Manager"):
+        assert neutral_title in readme

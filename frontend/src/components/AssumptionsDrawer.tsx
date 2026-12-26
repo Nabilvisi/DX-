@@ -29,7 +29,7 @@ export const AssumptionsDrawer: React.FC<Props> = ({
     data.assumptions.duration_buffer_pct
   );
   const [contingency, setContingency] = useState<number>(
-    data.assumptions.cost_contingency_pct
+    data.assumptions.cost_contingency_pct ?? 10
   );
   const [productivity, setProductivity] = useState<number>(
     data.assumptions.manpower_productivity_factor
@@ -42,7 +42,7 @@ export const AssumptionsDrawer: React.FC<Props> = ({
         : "auto"
     );
     setDurationBuffer(data.assumptions.duration_buffer_pct);
-    setContingency(data.assumptions.cost_contingency_pct);
+    setContingency(data.assumptions.cost_contingency_pct ?? 10);
     setProductivity(data.assumptions.manpower_productivity_factor);
   }, [data.assumptions, open]);
 

@@ -27,34 +27,36 @@ export const App: React.FC = () => {
     <ErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route
-              path="/configure"
-              element={
-                <ProtectedRoute>
-                  <UploadConfigurePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/projects/:projectId/processing"
-              element={
-                <ProtectedRoute>
-                  <PipelineProcessingPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/projects/:projectId/dashboard"
-              element={
-                <ProtectedRoute>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="*" element={<Navigate to="/configure" replace />} />
-          </Routes>
+          <ErrorBoundary>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route
+                path="/configure"
+                element={
+                  <ProtectedRoute>
+                    <UploadConfigurePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/projects/:projectId/processing"
+                element={
+                  <ProtectedRoute>
+                    <PipelineProcessingPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/projects/:projectId/dashboard"
+                element={
+                  <ProtectedRoute>
+                    <DashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="*" element={<Navigate to="/configure" replace />} />
+            </Routes>
+          </ErrorBoundary>
         </BrowserRouter>
       </AuthProvider>
     </ErrorBoundary>

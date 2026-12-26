@@ -14,12 +14,14 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Response,
     UploadFile,
     status,
 )
+from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.auth import (
@@ -29,11 +31,13 @@ from backend.auth import (
     get_current_user,
     require_pm_user,
 )
-from backend.config import SAMPLE_DATA_DIR, settings
+from backend.config import SAMPLE_DATA_DIR, UPLOADS_DIR, settings
 from backend.database import get_db
 from backend.models import (
     AuditLog,
     ChatMessage,
+    EstimateVersion,
+    OutboxJob,
     PilotFeedback,
     ProjectMember,
     ProjectRun,
@@ -43,6 +47,7 @@ from backend.models import (
 )
 from backend.schemas import (
     AssumptionsModel,
+    ExportOnePagerPdfRequest,
     ExportPptxRequest,
     PilotFeedbackCreate,
     PilotFeedbackResponse,
@@ -67,10 +72,19 @@ from backend.services.estimation_engine import (
     seed_tasks_from_parsed,
 )
 from backend.services.file_parser import ensure_sample_spec_pdf, parse_uploaded_file
+from backend.services.onepager_pdf_generator import build_onepager_pdf
 from backend.services.pptx_generator import build_project_pptx
+from backend.services.rbac_sanitizer import (
+    redact_commercial_text,
+    sanitize_audit_entry,
+    sanitize_dashboard_payload,
+    sanitize_status_payload,
+)
 from backend.services.sample_presets import get_sample_preset_payloads
 from backend.services.schedule_exporter import export_mspdi_xml, export_schedule_excel
 from backend.services.sharepoint_provider import SIMILARITY_WEIGHTS, get_sharepoint_provider
+from backend.services.wbs_checker import check_wbs_draft
+from backend.workers.runner import enqueue_outbox_job, process_outbox_job_by_id, record_estimate_version
 
 logger = logging.getLogger("planie.projects")
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -517,6 +531,12 @@ def run_estimation_pipeline(
         proj.pipeline_progress = 100
         proj.pipeline_message = PIPELINE_STAGES[3][2]
         proj.pipeline_milestones_json = json.dumps(milestones)
+        record_estimate_version(
+            db,
+            proj,
+            data_bank_version=str(provider.source or "local_json_mirror"),
+            created_by_id=proj.created_by_id,
+        )
         db.commit()
 
     except Exception as exc:
@@ -607,7 +627,7 @@ def build_dashboard_response(
     for a in sorted(proj.audit_logs, key=lambda item: _normalize_utc(item.created_at), reverse=True)[:12]:
         details_obj = json.loads(a.details_json)
         if cost_restricted:
-            details_obj = _strip_sensitive_recursive(details_obj)
+            details_obj = sanitize_audit_entry(details_obj, role=role, active_mode=active_mode)
         audit_items.append(
             {
                 "id": a.id,
@@ -619,52 +639,47 @@ def build_dashboard_response(
         )
 
     parsed_highlights = _summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else [])
-    if cost_restricted:
-        parsed_highlights["spec_excerpt"] = _redact_commercial_text(str(parsed_highlights.get("spec_excerpt") or ""))
-        redacted_snips = []
-        for snip in parsed_highlights.get("document_snippets", []):
-            s_copy = dict(snip)
-            s_copy["snippet"] = _redact_commercial_text(str(s_copy.get("snippet") or ""))
-            redacted_snips.append(s_copy)
-        parsed_highlights["document_snippets"] = redacted_snips
 
-    return ProjectDashboardResponse(
-        id=proj.id,
-        title=proj.title,
-        client_name=proj.client_name,
-        project_type=proj.project_type,
-        project_type_label=base_estimation.get("project_type_label", proj.project_type),
-        gfa_sqm=proj.gfa_sqm,
-        target_duration_months=proj.target_duration_months,
-        effective_duration_months=int(base_estimation["effective_duration_months"]),
-        active_mode=active_mode,
-        allowed_modes=allowed_modes,
-        review_status=proj.review_status,  # type: ignore[arg-type]
-        latest_review=latest_review_resp,
-        can_edit_assumptions=(role == "pm"),
-        can_approve_review=(role == "pm"),
-        can_publish_final_deck=(role == "pm" and proj.review_status == "approved"),
-        cost_restricted=cost_restricted,
-        as_of_month=int(snapshot["as_of_month"]),
-        available_months=base_estimation["available_months"],
-        uploaded_files=uploaded_files,
-        parsed_highlights=parsed_highlights,
-        assumptions=assumptions,
-        matched_benchmarks=matched_benchmarks,
-        sharepoint_source=sp_meta,
-        ai_generation_seconds=proj.ai_generation_seconds,
-        human_review_seconds=proj.human_review_seconds,
-        schedule_source=proj.schedule_source,
-        task_version=proj.task_version,
-        kpis=kpis,
-        schedule_module=snapshot["schedule_module"],
-        equipment_module=snapshot["equipment_module"],
-        manpower_module=snapshot["manpower_module"],
-        cost_module=cost_module,
-        procurement_module=procurement_module,
-        construction_ops_module=construction_ops_module,
-        audit_trail=audit_items,
-    )
+    raw_dashboard = {
+        "id": proj.id,
+        "title": proj.title,
+        "client_name": proj.client_name,
+        "project_type": proj.project_type,
+        "project_type_label": base_estimation.get("project_type_label", proj.project_type),
+        "gfa_sqm": proj.gfa_sqm,
+        "target_duration_months": proj.target_duration_months,
+        "effective_duration_months": int(base_estimation["effective_duration_months"]),
+        "active_mode": active_mode,
+        "allowed_modes": allowed_modes,
+        "review_status": proj.review_status,
+        "latest_review": latest_review_resp.model_dump() if latest_review_resp else None,
+        "can_edit_assumptions": (role == "pm"),
+        "can_approve_review": (role == "pm"),
+        "can_publish_final_deck": (role == "pm" and proj.review_status == "approved"),
+        "cost_restricted": cost_restricted,
+        "as_of_month": int(snapshot["as_of_month"]),
+        "available_months": base_estimation["available_months"],
+        "uploaded_files": uploaded_files,
+        "parsed_highlights": parsed_highlights,
+        "assumptions": assumptions.model_dump(),
+        "matched_benchmarks": matched_benchmarks,
+        "sharepoint_source": sp_meta,
+        "ai_generation_seconds": proj.ai_generation_seconds,
+        "human_review_seconds": proj.human_review_seconds,
+        "schedule_source": proj.schedule_source,
+        "task_version": proj.task_version,
+        "kpis": kpis,
+        "schedule_module": snapshot["schedule_module"],
+        "equipment_module": snapshot["equipment_module"],
+        "manpower_module": snapshot["manpower_module"],
+        "cost_module": cost_module,
+        "procurement_module": procurement_module,
+        "construction_ops_module": construction_ops_module,
+        "audit_trail": audit_items,
+    }
+    if cost_restricted:
+        raw_dashboard = sanitize_dashboard_payload(raw_dashboard, role=role, active_mode=active_mode)
+    return ProjectDashboardResponse(**raw_dashboard)
 
 
 @router.get("", response_model=list[ProjectSummaryItem])
@@ -821,6 +836,21 @@ def delete_project(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _persist_staged_uploads(project_id: str, staged_uploads: list[tuple[str, bytes]]) -> list[dict[str, str]]:
+    if not staged_uploads:
+        return []
+    proj_dir = UPLOADS_DIR / project_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    refs: list[dict[str, str]] = []
+    for idx, (fname, raw) in enumerate(staged_uploads, start=1):
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", fname).strip("_") or f"upload_{idx}"
+        rel = f"{project_id}/{idx}_{safe_name}"
+        target = UPLOADS_DIR / rel
+        target.write_bytes(raw)
+        refs.append({"filename": fname, "path": rel})
+    return refs
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_project_estimation(
     background_tasks: BackgroundTasks,
@@ -835,8 +865,38 @@ async def create_project_estimation(
     use_sample: Annotated[bool, Form()] = False,
     sample_preset: Annotated[str | None, Form()] = None,
     sync_pipeline: Annotated[bool, Form()] = False,
+    idempotency_key: Annotated[str | None, Form()] = None,
+    idempotency_key_header: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     files: Annotated[list[UploadFile] | None, File()] = None,
 ) -> dict[str, Any]:
+    idem_key = (idempotency_key_header or idempotency_key or "").strip() or None
+    if idem_key:
+        existing_job = db.query(OutboxJob).filter(OutboxJob.idempotency_key == idem_key).first()
+        if existing_job is not None:
+            existing_proj = db.query(ProjectRun).filter(ProjectRun.id == existing_job.project_id).first()
+            if existing_proj is not None:
+                try:
+                    ensure_project_access(db, existing_proj, current_user)
+                except HTTPException as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Idempotency-Key is already bound to another project.",
+                    ) from exc
+                existing_summary = _summarize_parsed_files(json.loads(existing_proj.parsed_inputs_json or "[]"))
+                return {
+                    "id": existing_proj.id,
+                    "title": existing_proj.title,
+                    "pipeline_stage": existing_proj.pipeline_stage,
+                    "pipeline_progress": existing_proj.pipeline_progress,
+                    "pipeline_message": existing_proj.pipeline_message,
+                    "files_accepted": json.loads(existing_proj.uploaded_files_json or "[]"),
+                    "parsing_telemetry": existing_summary["parsing_telemetry"],
+                    "job_id": existing_job.id,
+                    "job_status": existing_job.status,
+                    "estimate_version_id": existing_job.estimate_version_id,
+                    "idempotent_replay": True,
+                }
+
     resolved_preset = (sample_preset or "commercial_tower").strip().lower()
     if use_sample or sample_preset is not None:
         try:
@@ -885,6 +945,7 @@ async def create_project_estimation(
             files_accepted.append({"filename": uf.filename, "size_bytes": len(raw)})
 
     project_id = str(uuid.uuid4())
+    staged_refs = _persist_staged_uploads(project_id, staged_uploads)
     assumptions = AssumptionsModel()
     proj = ProjectRun(
         id=project_id,
@@ -923,6 +984,18 @@ async def create_project_estimation(
             provider_used="rule_engine",
         )
     )
+    job, _ = enqueue_outbox_job(
+        db,
+        project_id=project_id,
+        job_type="estimation_pipeline",
+        idempotency_key=idem_key or f"proj:{project_id}:v1",
+        payload={
+            "staged_files": staged_refs,
+            "use_sample": use_sample,
+            "sample_preset": resolved_preset,
+            "pacing": 0.0 if sync_pipeline else float(settings.PIPELINE_STAGE_PACING_SECONDS),
+        },
+    )
     _record_audit(
         db,
         project_id,
@@ -934,32 +1007,19 @@ async def create_project_estimation(
             "target_duration_months": target_duration_months,
             "files_staged": [f["filename"] for f in files_accepted],
             "use_sample": use_sample,
+            "job_id": job.id,
         },
     )
     db.commit()
 
     bind = db.get_bind()
     if sync_pipeline:
-        run_estimation_pipeline(
-            bind=bind,
-            project_id=project_id,
-            uploaded_payloads=staged_uploads,
-            use_sample=use_sample,
-            pacing=0.0,
-            sample_preset=resolved_preset,
-        )
+        done_job = process_outbox_job_by_id(bind, job.id)
         db.expire_all()
         proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first() or proj
-    else:
-        background_tasks.add_task(
-            run_estimation_pipeline,
-            bind,
-            project_id,
-            staged_uploads,
-            use_sample,
-            float(settings.PIPELINE_STAGE_PACING_SECONDS),
-            resolved_preset,
-        )
+        job = done_job or job
+    elif settings.OUTBOX_SYNC_FALLBACK:
+        background_tasks.add_task(process_outbox_job_by_id, bind, job.id)
 
     parsed_summary = _summarize_parsed_files(json.loads(proj.parsed_inputs_json or "[]"))
 
@@ -971,6 +1031,96 @@ async def create_project_estimation(
         "pipeline_message": proj.pipeline_message,
         "files_accepted": files_accepted,
         "parsing_telemetry": parsed_summary["parsing_telemetry"] if sync_pipeline else [],
+        "job_id": job.id,
+        "job_status": job.status,
+        "estimate_version_id": job.estimate_version_id,
+        "idempotent_replay": False,
+    }
+
+
+@router.post("/{project_id}/retry")
+def retry_project_pipeline(
+    project_id: str,
+    background_tasks: BackgroundTasks,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    sync_pipeline: Annotated[bool, Query()] = False,
+) -> dict[str, Any]:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    proj_dir = UPLOADS_DIR / project_id
+    staged_refs: list[dict[str, str]] = []
+    if proj_dir.is_dir():
+        for fp in sorted(proj_dir.iterdir()):
+            if fp.is_file():
+                orig_name = re.sub(r"^\d+_", "", fp.name) or fp.name
+                staged_refs.append({"filename": orig_name, "path": f"{project_id}/{fp.name}"})
+
+    prior_job = (
+        db.query(OutboxJob)
+        .filter(OutboxJob.project_id == project_id, OutboxJob.job_type == "estimation_pipeline")
+        .order_by(OutboxJob.id.desc())
+        .first()
+    )
+    use_sample = False
+    sample_preset = "commercial_tower"
+    if prior_job is not None:
+        try:
+            prior_payload = json.loads(prior_job.payload_json or "{}")
+            use_sample = bool(prior_payload.get("use_sample", False))
+            sample_preset = str(prior_payload.get("sample_preset") or "commercial_tower")
+            if not staged_refs and isinstance(prior_payload.get("staged_files"), list):
+                staged_refs = prior_payload["staged_files"]
+        except Exception:
+            pass
+    if not staged_refs and not use_sample:
+        use_sample = True
+
+    proj.pipeline_stage = "PLAN"
+    proj.pipeline_progress = 5
+    proj.pipeline_message = PIPELINE_STAGES[0][2]
+    proj.pipeline_milestones_json = "[]"
+
+    retry_job, _ = enqueue_outbox_job(
+        db,
+        project_id=project_id,
+        job_type="estimation_pipeline",
+        idempotency_key=f"proj:{project_id}:retry:{uuid.uuid4().hex[:10]}",
+        payload={
+            "staged_files": staged_refs,
+            "use_sample": use_sample,
+            "sample_preset": sample_preset,
+            "pacing": 0.0 if sync_pipeline else float(settings.PIPELINE_STAGE_PACING_SECONDS),
+        },
+    )
+    _record_audit(
+        db,
+        project_id,
+        current_user,
+        "PIPELINE_RETRIED",
+        {"job_id": retry_job.id},
+    )
+    db.commit()
+
+    bind = db.get_bind()
+    if sync_pipeline:
+        done_job = process_outbox_job_by_id(bind, retry_job.id)
+        db.expire_all()
+        proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first() or proj
+        retry_job = done_job or retry_job
+    elif settings.OUTBOX_SYNC_FALLBACK:
+        background_tasks.add_task(process_outbox_job_by_id, bind, retry_job.id)
+
+    return {
+        "id": proj.id,
+        "pipeline_stage": proj.pipeline_stage,
+        "pipeline_progress": proj.pipeline_progress,
+        "pipeline_message": proj.pipeline_message,
+        "job_id": retry_job.id,
+        "job_status": retry_job.status,
     }
 
 
@@ -989,23 +1139,14 @@ def get_pipeline_status(
     idx = stage_order.index(proj.pipeline_stage) + 1 if proj.pipeline_stage in stage_order else 1
 
     raw_milestones = json.loads(proj.pipeline_milestones_json or "[]")
-    if current_user.role == "cm":
-        sanitized_milestones: list[dict[str, Any]] = []
-        for m in raw_milestones:
-            mc = dict(m)
-            mc["detail"] = re.sub(
-                r",?\s*and\s+\$[\d.,]+M\s+preliminary estimate",
-                "",
-                _redact_commercial_text(str(mc.get("detail") or "")),
-                flags=re.IGNORECASE,
-            )
-            if isinstance(mc.get("data"), dict):
-                mc["data"] = _strip_sensitive_recursive(mc["data"])
-            sanitized_milestones.append(mc)
-        raw_milestones = sanitized_milestones
-    milestones = [PipelineMilestone(**m) for m in raw_milestones]
     parsed_inputs = json.loads(proj.parsed_inputs_json or "[]")
     summary_info = _summarize_parsed_files(parsed_inputs if isinstance(parsed_inputs, list) else [])
+    raw_milestones, parsing_telemetry = sanitize_status_payload(
+        raw_milestones if isinstance(raw_milestones, list) else [],
+        summary_info["parsing_telemetry"],
+        role=current_user.role,
+    )
+    milestones = [PipelineMilestone(**m) for m in raw_milestones]
 
     sla_s = int(settings.PIPELINE_SLA_SECONDS)
     sla_met = (proj.ai_generation_seconds < sla_s) if proj.ai_generation_seconds is not None else None
@@ -1016,14 +1157,14 @@ def get_pipeline_status(
         stage=proj.pipeline_stage,  # type: ignore[arg-type]
         stage_index=idx,
         progress_pct=proj.pipeline_progress,
-        status_message=proj.pipeline_message,
+        status_message=redact_commercial_text(proj.pipeline_message) if current_user.role == "cm" else proj.pipeline_message,
         steps_completed=[m.title for m in milestones],
         is_ready=(proj.pipeline_stage == "LAUNCH"),
         milestones=milestones,
         ai_generation_seconds=proj.ai_generation_seconds,
         sla_seconds=sla_s,
         sla_met=sla_met,
-        parsing_telemetry=summary_info["parsing_telemetry"],
+        parsing_telemetry=parsing_telemetry,
     )
 
 
@@ -1080,7 +1221,7 @@ def get_project_wbs_check(
 ) -> dict[str, Any]:
     from backend.services.wbs_checker import check_wbs_draft
 
-    return check_wbs_draft(db=db, project_id=project_id, current_user=current_user)
+    return check_wbs_draft(db=db, project_id=project_id, current_user=current_user).model_dump()
 
 
 @router.patch("/{project_id}/tasks", response_model=ProjectDashboardResponse)
@@ -1098,16 +1239,31 @@ def update_project_tasks(
     ensure_project_access(db, proj, pm_user)
 
     current_version = proj.task_version or 0
-    if payload.expected_version is not None and payload.expected_version != current_version:
+    if payload.expected_task_version is not None and payload.expected_task_version != current_version:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"Task schedule version conflict: expected v{payload.expected_version}, "
+                f"Task schedule version conflict: expected v{payload.expected_task_version}, "
                 f"current is v{current_version}. Refresh tasks before saving."
             ),
         )
 
     next_version = current_version + 1
+    if payload.expected_task_version is not None:
+        res = db.execute(
+            update(ProjectRun)
+            .where(ProjectRun.id == proj.id, ProjectRun.task_version == current_version)
+            .values(task_version=next_version)
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Task schedule version conflict: expected v{payload.expected_task_version}, "
+                    "another edit committed concurrently. Refresh tasks before saving."
+                ),
+            )
     total_w = sum(t.weight_pct for t in payload.tasks) or 1.0
 
     normalized_rows: list[dict[str, Any]] = []
@@ -1180,6 +1336,12 @@ def update_project_tasks(
     if was_approved:
         proj.review_status = "draft"
 
+    record_estimate_version(
+        db,
+        proj,
+        data_bank_version=str(get_sharepoint_provider().source or "local_json_mirror"),
+        created_by_id=pm_user.id,
+    )
     _record_audit(
         db,
         proj.id,
@@ -1231,6 +1393,12 @@ def update_project_assumptions(
     if was_approved:
         proj.review_status = "draft"
 
+    record_estimate_version(
+        db,
+        proj,
+        data_bank_version=str(get_sharepoint_provider().source or "local_json_mirror"),
+        created_by_id=pm_user.id,
+    )
     _record_audit(
         db,
         proj.id,
@@ -1413,8 +1581,11 @@ def export_project_powerpoint(
         as_of_month=payload.as_of_month,
     )
     wbs_tasks = _load_latest_task_dicts(db, proj) if payload.include_wbs else None
+    export_payload = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
     pptx_bytes = build_project_pptx(
-        dash.model_dump(),
+        export_payload,
         force_draft_watermark=payload.draft_preview or (proj.review_status != "approved"),
         wbs_tasks=wbs_tasks,
     )
@@ -1462,9 +1633,12 @@ def export_project_mspdi_xml(
     task_dicts = _load_latest_task_dicts(db, proj)
     est = json.loads(proj.estimation_json or "{}")
     start_date = str(est.get("project_start_date") or "2026-06-01")
+    export_payload = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
 
     xml_bytes = export_mspdi_xml(
-        dash.model_dump(),
+        export_payload,
         task_dicts,
         project_start_date=start_date,
         calendars=_extract_parsed_calendars(proj),
@@ -1512,8 +1686,11 @@ def export_project_excel(
     task_dicts = _load_latest_task_dicts(db, proj)
     est = json.loads(proj.estimation_json or "{}")
     start_date = str(est.get("project_start_date") or "2026-06-01")
+    export_payload = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
 
-    xlsx_bytes = export_schedule_excel(dash.model_dump(), task_dicts, project_start_date=start_date)
+    xlsx_bytes = export_schedule_excel(export_payload, task_dicts, project_start_date=start_date)
     _record_audit(
         db,
         proj.id,
@@ -1538,3 +1715,102 @@ def export_project_excel(
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+@router.post("/{project_id}/export/onepager-pdf")
+def export_project_onepager_pdf(
+    project_id: str,
+    payload: ExportOnePagerPdfRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    if not payload.draft_preview:
+        if current_user.role != "pm":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Project Managers can publish finalized executive one-pager PDFs.",
+            )
+        if proj.review_status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Mandatory Human Review Sign-Off must be completed before exporting the finalized One-Pager PDF. Export a Draft Preview instead.",
+            )
+
+    role: RoleType = current_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES[role]
+    export_mode = payload.active_mode if payload.active_mode in allowed_modes else ROLE_DEFAULT_MODE[role]
+
+    dash = build_dashboard_response(
+        proj,
+        current_user,
+        requested_mode=export_mode,
+        as_of_month=payload.as_of_month,
+    )
+    export_payload = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
+
+    latest_ev = (
+        db.query(EstimateVersion)
+        .filter(EstimateVersion.project_id == proj.id)
+        .order_by(EstimateVersion.version_number.desc(), EstimateVersion.id.desc())
+        .first()
+    )
+    est_version_id = (
+        f"v{latest_ev.version_number} (#{latest_ev.id})"
+        if latest_ev is not None
+        else f"v{proj.task_version}"
+    )
+
+    wbs_summary: dict[str, Any] | None = None
+    try:
+        wbs_summary = check_wbs_draft(
+            db=db,
+            project_id=proj.id,
+            current_user=current_user,
+            mode=export_mode,
+        ).model_dump()
+    except Exception:
+        wbs_summary = None
+
+    is_draft_pdf = payload.draft_preview or (proj.review_status != "approved")
+    pdf_bytes = build_onepager_pdf(
+        export_payload,
+        force_draft_watermark=is_draft_pdf,
+        wbs_report=wbs_summary,
+        estimate_version_id=est_version_id,
+    )
+
+    _record_audit(
+        db,
+        proj.id,
+        current_user,
+        "ONEPAGER_PDF_EXPORTED",
+        {
+            "draft_preview": is_draft_pdf,
+            "mode": export_mode,
+            "cost_restricted": bool(dash.cost_restricted),
+            "estimate_version_id": est_version_id,
+            "bytes": len(pdf_bytes),
+        },
+    )
+    db.commit()
+
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", proj.title).strip("_") or "PLANIE_OnePager"
+    suffix = "DRAFT_PREVIEW" if is_draft_pdf else "APPROVED_FINAL"
+    filename = f"PLANIE_{slug}_ONEPAGER_{suffix}.pdf"
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+

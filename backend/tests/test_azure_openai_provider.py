@@ -31,6 +31,7 @@ def test_azure_openai_auto_priority_and_explicit_mode(
     monkeypatch,
 ) -> None:
     azure_secret = "az-secret-never-leak-999"
+    monkeypatch.setattr(settings, "AI_POLICY_MODE", "enterprise_approved")
     monkeypatch.setattr(settings, "LLM_PROVIDER", "auto")
     monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", "https://shimizu-aoai.openai.azure.com/")
     monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", azure_secret)
@@ -107,6 +108,7 @@ def test_azure_openai_auto_priority_and_explicit_mode(
 
 
 def test_azure_openai_graceful_fallback_and_vision(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "AI_POLICY_MODE", "enterprise_approved")
     monkeypatch.setattr(settings, "LLM_PROVIDER", "auto")
     monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", "https://shimizu-aoai.openai.azure.com")
     monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", "az-key")
@@ -117,7 +119,7 @@ def test_azure_openai_graceful_fallback_and_vision(monkeypatch) -> None:
         return _FakeResponse(503, {})
 
     monkeypatch.setattr(ai_engine.httpx, "post", failing_azure)
-    monkeypatch.setattr(ai_engine, "_call_gemini", lambda sp, msg: "Gemini fallback answer [P1]")
+    assert not hasattr(ai_engine, "_call_gemini")
 
     ctx = {
         "title": "Fallback Tower",

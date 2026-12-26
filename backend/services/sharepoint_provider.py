@@ -130,41 +130,77 @@ class SharePointDataProvider(ABC):
         safe_dur = max(target_duration_months, 3)
 
         for proj in projects:
-            p_type = proj.get("project_type", "")
-            if p_type == project_type:
-                type_score = 1.0
-            elif p_type in RELATED_PROJECT_TYPES.get(project_type, set()):
-                type_score = 0.78
+            defaulted = list(proj.get("defaulted_fields") or [])
+            defaulted_set = {str(f).strip().lower() for f in defaulted}
+            covered_weight = 0.0
+            missing_attrs: list[str] = []
+            raw_similarity = 0.0
+
+            p_type_raw = proj.get("project_type")
+            p_type = str(p_type_raw).strip() if p_type_raw is not None else ""
+            if p_type and "project_type" not in defaulted_set:
+                if p_type == project_type:
+                    type_score = 1.0
+                elif p_type in RELATED_PROJECT_TYPES.get(project_type, set()):
+                    type_score = 0.78
+                else:
+                    type_score = 0.45
+                raw_similarity += SIMILARITY_WEIGHTS["building_type"] * type_score
+                covered_weight += SIMILARITY_WEIGHTS["building_type"]
             else:
-                type_score = 0.45
+                missing_attrs.append("building_type")
 
-            bench_gfa = max(float(proj.get("gfa_sqm", safe_gfa)), 500.0)
-            log_ratio = math.log(safe_gfa / bench_gfa)
-            gfa_score = math.exp(-0.5 * ((log_ratio / 0.55) ** 2))
+            gfa_raw = proj.get("gfa_sqm")
+            try:
+                bench_gfa_val = float(gfa_raw) if gfa_raw is not None else 0.0
+            except (TypeError, ValueError):
+                bench_gfa_val = 0.0
+            if bench_gfa_val > 0 and "gfa_sqm" not in defaulted_set:
+                bench_gfa = max(bench_gfa_val, 500.0)
+                log_ratio = math.log(safe_gfa / bench_gfa)
+                gfa_score = math.exp(-0.5 * ((log_ratio / 0.55) ** 2))
+                raw_similarity += SIMILARITY_WEIGHTS["log_gfa"] * gfa_score
+                covered_weight += SIMILARITY_WEIGHTS["log_gfa"]
+            else:
+                missing_attrs.append("log_gfa")
 
-            bench_dur = max(float(proj.get("actual_duration_months", safe_dur)), 3.0)
-            dur_score = math.exp(-0.5 * (((safe_dur - bench_dur) / 9.0) ** 2))
+            dur_raw = proj.get("actual_duration_months")
+            try:
+                bench_dur_val = float(dur_raw) if dur_raw is not None else 0.0
+            except (TypeError, ValueError):
+                bench_dur_val = 0.0
+            if bench_dur_val > 0 and "actual_duration_months" not in defaulted_set:
+                bench_dur = max(bench_dur_val, 3.0)
+                dur_score = math.exp(-0.5 * (((safe_dur - bench_dur) / 9.0) ** 2))
+                raw_similarity += SIMILARITY_WEIGHTS["duration"] * dur_score
+                covered_weight += SIMILARITY_WEIGHTS["duration"]
+            else:
+                missing_attrs.append("duration")
 
-            raw_similarity = (
-                SIMILARITY_WEIGHTS["building_type"] * type_score
-                + SIMILARITY_WEIGHTS["log_gfa"] * gfa_score
-                + SIMILARITY_WEIGHTS["duration"] * dur_score
-            )
-            similarity_pct = round(min(99.0, max(35.0, raw_similarity * 100.0)), 1)
+            weight_coverage = round(covered_weight * 100.0, 1)
+            # Never renormalize raw_similarity when an attribute is missing.
+            if weight_coverage >= 100.0:
+                similarity_pct = round(min(99.0, max(35.0, raw_similarity * 100.0)), 1)
+            else:
+                similarity_pct = round(min(99.0, max(0.0, raw_similarity * 100.0)), 1)
+
+            low_similarity = (similarity_pct < 70.0) or (weight_coverage < 70.0)
+            if low_similarity:
+                match_quality = "weak"
+            elif similarity_pct >= 85.0:
+                match_quality = "strong"
+            else:
+                match_quality = "moderate"
 
             enriched = dict(proj)
-            defaulted = list(proj.get("defaulted_fields") or [])
-            if similarity_pct >= 85.0:
-                match_quality = "strong"
-            elif similarity_pct >= 70.0:
-                match_quality = "moderate"
-            else:
-                match_quality = "weak"
-
             enriched["similarity_pct"] = similarity_pct
             enriched["weight"] = round(raw_similarity ** 2, 4)
+            enriched["weight_coverage"] = weight_coverage
+            enriched["missing_similarity_attributes"] = missing_attrs
+            enriched["low_similarity_flag"] = "LESS SIMILAR - PM Review" if low_similarity else None
+            enriched["match_flag"] = "LESS SIMILAR - PM Review" if low_similarity else "SIMILAR"
             enriched["match_quality"] = match_quality
-            enriched["is_weak_match"] = similarity_pct < 70.0
+            enriched["is_weak_match"] = low_similarity
             enriched["defaulted_fields"] = defaulted
             enriched["has_defaulted_fields"] = len(defaulted) > 0
             enriched["provenance_status"] = str(proj.get("provenance_status") or "seed_reference")

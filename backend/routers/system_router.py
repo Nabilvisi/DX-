@@ -6,6 +6,7 @@ import shutil
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -14,7 +15,12 @@ from backend.config import settings
 from backend.database import engine_kind, get_db
 from backend.models import User
 from backend.schemas import LlmTestResponse, SystemComponentStatus, SystemReadinessResponse
-from backend.services.ai_engine import resolve_llm_provider, test_live_llm_connection
+from backend.services.ai_engine import (
+    is_ai_kill_switch_active,
+    resolve_llm_provider,
+    set_ai_kill_switch,
+    test_live_llm_connection,
+)
 from backend.services.sharepoint_provider import get_sharepoint_provider
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -203,8 +209,26 @@ def get_system_readiness(
         security={
             "jwt_secret_is_default": settings.jwt_secret_is_default,
             "cors_origins_count": len(settings.cors_origins),
+            "ai_kill_switch_active": is_ai_kill_switch_active(),
+            "ai_policy_mode": settings.AI_POLICY_MODE,
         },
     )
+
+
+class AiKillSwitchRequest(BaseModel):
+    enabled: bool
+
+
+@router.post("/ai-kill-switch")
+def toggle_ai_kill_switch(
+    payload: AiKillSwitchRequest,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+) -> dict[str, object]:
+    active = set_ai_kill_switch(payload.enabled)
+    return {
+        "ai_kill_switch_active": active,
+        "active_provider": resolve_llm_provider(),
+    }
 
 
 @router.post("/test-llm", response_model=LlmTestResponse)

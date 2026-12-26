@@ -288,6 +288,5 @@ def test_auth_config_auto_local_session_fail_closed_for_entra(
     monkeypatch.setattr(settings, "AUTH_MODE", "hybrid")
     accts = client.get("/api/auth/demo-accounts")
     assert accts.status_code == 200
-    raw = accts.text
-    for personal_name in ("Nabil", "Astiti", "Shafa"):
-        assert personal_name not in raw
+    full_names = [item["full_name"] for item in accts.json()]
+    assert full_names == ["Project Manager", "Construction Manager", "Procurement Lead"]

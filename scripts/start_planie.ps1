@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$NoBrowser,
     [switch]$SkipFoundryCheck
 )
@@ -43,8 +43,21 @@ if (-not (Test-Path $FrontendEnv) -and (Test-Path $FrontendEnvExample)) {
     Write-Host "[ENV] Created frontend\.env from frontend\.env.example." -ForegroundColor Yellow
 }
 
-# 3. Run Alembic database migrations cleanly
-Write-Host "[DB] Running Alembic upgrade head..." -ForegroundColor Cyan
+# 3. Canonical SQLite check (backend\planie.db) & Alembic migrations
+$CanonicalDb = Join-Path $PlanieRoot "backend\planie.db"
+$LegacyRootDb = Join-Path $PlanieRoot "planie.db"
+if (Test-Path $LegacyRootDb) {
+    Write-Warning "[DB] Split-brain warning: legacy root '$LegacyRootDb' exists. Canonical local DB is '$CanonicalDb'."
+    Write-Warning "[DB] No files were deleted automatically. Back up and remove root planie.db manually if obsolete."
+}
+if (Test-Path $BackendEnv) {
+    $dbLine = (Get-Content -Path $BackendEnv -Encoding UTF8 | Where-Object { $_ -match '^\s*DATABASE_URL\s*=' } | Select-Object -First 1)
+    if ($dbLine -and ($dbLine -match 'sqlite:///') -and ($dbLine -notmatch 'backend[/\\]planie\.db')) {
+        Write-Warning "[DB] DATABASE_URL in backend\.env points to a non-canonical SQLite path ($dbLine). Recommended: blank (defaults to backend\planie.db)."
+    }
+}
+
+Write-Host "[DB] Running Alembic upgrade head (canonical DB: $CanonicalDb)..." -ForegroundColor Cyan
 Push-Location $PlanieRoot
 try {
     if (Test-Path $AlembicExe) {
@@ -96,7 +109,17 @@ function Get-FoundryLocalBaseUrl {
     return $null
 }
 
-if (-not $SkipFoundryCheck) {
+$UsingOllama = $false
+if (Test-Path $BackendEnv) {
+    $envLlmLine = (Get-Content -Path $BackendEnv -Encoding UTF8 | Where-Object { $_ -match '^\s*LOCAL_LLM_BASE_URL\s*=' } | Select-Object -First 1)
+    if ($envLlmLine -and ($envLlmLine -match ':11434')) {
+        $UsingOllama = $true
+    }
+}
+
+if ($UsingOllama) {
+    Write-Host "[LLM] Ollama endpoint (:11434) configured in backend\.env — skipping Foundry Local port sync." -ForegroundColor Cyan
+} elseif (-not $SkipFoundryCheck) {
     try {
         $foundryCmd = Get-Command foundry -ErrorAction SilentlyContinue
         if ($foundryCmd) {

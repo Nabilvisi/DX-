@@ -12,6 +12,7 @@ def test_system_readiness_hides_secrets_and_reports_5_components(
     monkeypatch,
 ) -> None:
     secret_val = "super-secret-azure-key-123"
+    monkeypatch.setattr(settings, "AI_POLICY_MODE", "enterprise_approved")
     monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", "https://shimizu-aoai.openai.azure.com")
     monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", secret_val)
     monkeypatch.setattr(settings, "AZURE_OPENAI_DEPLOYMENT", "gpt-4o-planie")

@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
       - name: Run pytest suite (SQLite)
         run: pytest backend/tests -q
 
@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
       - name: Verify Alembic upgrade head on PostgreSQL 16
         env:
           DATABASE_URL: postgresql+psycopg://planie:planie@127.0.0.1:5432/planie_test

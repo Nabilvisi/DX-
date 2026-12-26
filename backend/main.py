@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 import threading
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.auth import seed_demo_users
-from backend.config import SAMPLE_DATA_DIR, settings
+from backend.config import PLANIE_ROOT, SAMPLE_DATA_DIR, settings
 from backend.database import Base, SessionLocal, engine
 from backend.routers import auth_router, benchmarks_router, chat_router, pilot_router, projects_router, system_router
 from backend.security import MaxBodySizeMiddleware, SecurityHeadersMiddleware
@@ -21,13 +24,23 @@ logger = logging.getLogger("planie.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if (settings.APP_ENV.lower() == "production" or settings.AUTH_MODE == "entra") and settings.jwt_secret_is_default:
+    if (settings.APP_ENV.lower() == "production" or settings.AUTH_MODE == "entra") and (
+        settings.jwt_secret_is_default or len(settings.JWT_SECRET) < 32
+    ):
         raise RuntimeError(
-            "Refusing startup: default JWT_SECRET is not permitted when APP_ENV=production or AUTH_MODE=entra."
+            "Refusing startup: JWT_SECRET must be non-default and at least 32 characters when APP_ENV=production or AUTH_MODE=entra."
         )
     if settings.AUTH_MODE == "entra" and not settings.entra_configured:
         raise RuntimeError(
             "Refusing startup: AUTH_MODE=entra requires ENTRA_TENANT_ID and ENTRA_CLIENT_ID."
+        )
+    if (
+        settings.APP_ENV.lower() == "production"
+        and settings.WEB_CONCURRENCY > 1
+        and not (settings.REDIS_URL or "").strip()
+    ):
+        raise RuntimeError(
+            "Refusing startup: APP_ENV=production with WEB_CONCURRENCY > 1 requires REDIS_URL."
         )
 
     if settings.DB_AUTO_CREATE:
@@ -90,3 +103,42 @@ def health_check() -> dict[str, object]:
         "ai_provider": get_active_ai_provider(),
         "sharepoint_connector": get_sharepoint_provider().get_repository_metadata().get("connector_mode"),
     }
+
+
+def mount_frontend_dist(target_app: FastAPI, dist_dir: Path | None = None) -> bool:
+    """Mount built React SPA assets & fallback when SERVE_FRONTEND_DIST=true and frontend/dist exists."""
+    if not settings.SERVE_FRONTEND_DIST:
+        return False
+    resolved_dir = (dist_dir or (PLANIE_ROOT / "frontend" / "dist")).resolve()
+    index_file = resolved_dir / "index.html"
+    if not index_file.is_file():
+        logger.warning("serve_frontend_dist_missing_index", extra={"dist_dir": str(resolved_dir)})
+        return False
+
+    assets_dir = resolved_dir / "assets"
+    if assets_dir.is_dir() and not any(
+        getattr(r, "path", None) == "/assets" for r in target_app.routes
+    ):
+        target_app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    if not any(getattr(r, "path", None) == "/{full_path:path}" for r in target_app.routes):
+        @target_app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> FileResponse:
+            clean = (full_path or "").lstrip("/")
+            if clean == "api" or clean.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if clean:
+                candidate = (resolved_dir / clean).resolve()
+                try:
+                    candidate.relative_to(resolved_dir)
+                except ValueError as exc:
+                    raise HTTPException(status_code=404, detail="Not Found") from exc
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
+            return FileResponse(str(index_file))
+
+    return True
+
+
+mount_frontend_dist(app)
+

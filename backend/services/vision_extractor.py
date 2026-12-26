@@ -56,6 +56,49 @@ def _azure_openai_configured() -> bool:
     )
 
 
+def _local_vision_configured() -> bool:
+    return bool(settings.local_llm_configured and (settings.LOCAL_VISION_MODEL or "").strip())
+
+
+def _call_local_vision(images: list[tuple[bytes, str]], filename: str) -> dict[str, Any] | None:
+    base = (settings.LOCAL_LLM_BASE_URL or "").strip().rstrip("/")
+    model = (settings.LOCAL_VISION_MODEL or "").strip()
+    if not base or not model:
+        return None
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    api_key = (settings.LOCAL_LLM_API_KEY or "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    content_parts: list[dict[str, Any]] = [
+        {"type": "text", "text": f"Filename: {filename}\n\n{VISION_EXTRACTION_PROMPT}"}
+    ]
+    for img_bytes, mime_type in images:
+        b64 = base64.b64encode(img_bytes).decode("utf-8")
+        content_parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime_type};base64,{b64}"},
+            }
+        )
+
+    resp = httpx.post(
+        url,
+        headers=headers,
+        json={
+            "model": model,
+            "messages": [{"role": "user", "content": content_parts}],
+            "temperature": 0.1,
+            "options": {"num_ctx": settings.LLM_NUM_CTX},
+        },
+        timeout=float(settings.LLM_TIMEOUT_SECONDS),
+    )
+    resp.raise_for_status()
+    text = resp.json()["choices"][0]["message"]["content"]
+    return _strip_json_fences(str(text)) if text else None
+
+
 def _call_azure_openai_vision(images: list[tuple[bytes, str]], filename: str) -> dict[str, Any] | None:
     endpoint = (settings.AZURE_OPENAI_ENDPOINT or "").strip().rstrip("/")
     deployment = (settings.AZURE_OPENAI_DEPLOYMENT or "").strip()
@@ -89,76 +132,33 @@ def _call_azure_openai_vision(images: list[tuple[bytes, str]], filename: str) ->
     return _strip_json_fences(str(text)) if text else None
 
 
-def _call_gemini_vision(images: list[tuple[bytes, str]], filename: str) -> dict[str, Any] | None:
-    from google import genai
-
-    client = genai.Client(api_key=settings.GEMINI_API_KEY)
-    input_parts: list[dict[str, Any]] = [
-        {"type": "text", "text": f"Filename: {filename}\n\n{VISION_EXTRACTION_PROMPT}"}
-    ]
-    for img_bytes, mime_type in images:
-        input_parts.append(
-            {
-                "type": "image",
-                "data": base64.b64encode(img_bytes).decode("utf-8"),
-                "mime_type": mime_type,
-            }
-        )
-    interaction = client.interactions.create(
-        model=settings.GEMINI_MODEL,
-        input=input_parts,
-        store=False,
-    )
-    if not interaction.output_text:
-        return None
-    return _strip_json_fences(interaction.output_text)
-
-
-def _call_openai_vision(images: list[tuple[bytes, str]], filename: str) -> dict[str, Any] | None:
-    content_parts: list[dict[str, Any]] = [
-        {"type": "text", "text": f"Filename: {filename}\n\n{VISION_EXTRACTION_PROMPT}"}
-    ]
-    for img_bytes, mime_type in images:
-        b64 = base64.b64encode(img_bytes).decode("utf-8")
-        content_parts.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:{mime_type};base64,{b64}"},
-            }
-        )
-    resp = httpx.post(
-        "https://api.openai.com/v1/chat/completions",
-        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-        json={
-            "model": settings.OPENAI_MODEL,
-            "messages": [{"role": "user", "content": content_parts}],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.1,
-        },
-        timeout=float(settings.LLM_TIMEOUT_SECONDS),
-    )
-    resp.raise_for_status()
-    text = resp.json()["choices"][0]["message"]["content"]
-    return _strip_json_fences(str(text)) if text else None
-
-
 def extract_with_vision(images: list[tuple[bytes, str]], filename: str) -> dict[str, Any] | None:
     if not images:
         return None
-    if not _azure_openai_configured():
-        if settings.GEMINI_API_KEY or settings.OPENAI_API_KEY:
-            logger.warning("public_vision_provider_blocked")
-        return None
+
+    if settings.GEMINI_API_KEY or settings.OPENAI_API_KEY:
+        logger.warning("public_vision_provider_blocked")
 
     timeout_s = max(2.0, float(settings.LLM_TIMEOUT_SECONDS))
 
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            fut = pool.submit(_call_azure_openai_vision, images, filename)
-            res = fut.result(timeout=timeout_s)
-            if res:
-                return res
-    except Exception as exc:
-        logger.warning("azure_openai_vision_failed", extra={"error_class": type(exc).__name__})
+    if _local_vision_configured():
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                fut = pool.submit(_call_local_vision, images, filename)
+                res = fut.result(timeout=timeout_s)
+                if res:
+                    return res
+        except Exception as exc:
+            logger.warning("local_vision_failed", extra={"error_class": type(exc).__name__})
+
+    if settings.AI_POLICY_MODE == "enterprise_approved" and _azure_openai_configured():
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                fut = pool.submit(_call_azure_openai_vision, images, filename)
+                res = fut.result(timeout=timeout_s)
+                if res:
+                    return res
+        except Exception as exc:
+            logger.warning("azure_openai_vision_failed", extra={"error_class": type(exc).__name__})
 
     return None

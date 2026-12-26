@@ -118,13 +118,6 @@ def build_user_response(user: User) -> UserResponse:
     )
 
 
-LEGACY_DEMO_PERSONAL_NAMES: set[str] = {
-    "Nabil Visi Samawi",
-    "Astiti Dana Oktaviani",
-    "Shafa Nabiila Putri Melson",
-}
-
-
 def seed_demo_users(db: Session) -> None:
     if settings.effective_auth_mode == "entra":
         return
@@ -142,7 +135,7 @@ def seed_demo_users(db: Session) -> None:
                     auth_provider="local",
                 )
             )
-        elif existing.auth_provider == "local" and existing.full_name in LEGACY_DEMO_PERSONAL_NAMES:
+        elif existing.auth_provider == "local" and existing.full_name != item["full_name"]:
             existing.full_name = item["full_name"]
             existing.title_badge = item["title_badge"]
     db.commit()

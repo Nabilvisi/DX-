@@ -35,6 +35,7 @@ def test_ai_prompt_strips_cost_context_for_cm_and_keeps_for_pm(
         captured_prompts.append(system_prompt)
         return "Mocked Azure OpenAI answer [P1][B1]."
 
+    monkeypatch.setattr(settings, "AI_POLICY_MODE", "enterprise_approved")
     monkeypatch.setattr(settings, "LLM_PROVIDER", "auto")
     monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", "https://shimizu-aoai.openai.azure.com")
     monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", "fake-azure-key")

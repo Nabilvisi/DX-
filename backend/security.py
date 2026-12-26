@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from collections.abc import Callable
+import json
 from pathlib import Path
 import threading
 import time
 from typing import Any
+import uuid
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -53,20 +55,100 @@ class MaxBodySizeMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _create_redis_client(redis_url: str) -> Any:
+    import redis
+
+    return redis.Redis.from_url(
+        redis_url,
+        decode_responses=True,
+        socket_connect_timeout=2.0,
+        socket_timeout=2.0,
+    )
+
+
 class RateLimiter:
-    """Thread-safe in-memory sliding-window rate limiter."""
+    """Sliding-window rate limiter backed by Redis (atomic MULTI/EXEC) with dev in-memory fallback."""
 
     def __init__(self) -> None:
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._redis_override: Any | None = None
+        self._redis_client: Any | None = None
+        self._redis_url_cached: str = ""
+
+    def set_redis_client(self, client: Any | None) -> None:
+        with self._lock:
+            self._redis_override = client
+            if client is None:
+                self._redis_client = None
+                self._redis_url_cached = ""
+
+    def _get_redis(self) -> Any | None:
+        with self._lock:
+            if self._redis_override is not None:
+                return self._redis_override
+            redis_url = (settings.REDIS_URL or "").strip()
+            if not redis_url:
+                if settings.APP_ENV.lower() == "production" and settings.WEB_CONCURRENCY > 1:
+                    raise RuntimeError("REDIS_URL is required in production when WEB_CONCURRENCY > 1.")
+                return None
+            if self._redis_client is None or self._redis_url_cached != redis_url:
+                self._redis_client = _create_redis_client(redis_url)
+                self._redis_url_cached = redis_url
+            return self._redis_client
 
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
+            client = self._redis_override or self._redis_client
+        if client is not None:
+            try:
+                keys = list(client.scan_iter(match="planie:rl:*"))
+                if keys:
+                    client.delete(*keys)
+            except Exception:
+                pass
+
+    def _check_redis(
+        self,
+        client: Any,
+        key: str,
+        limit: int,
+        window_seconds: float,
+    ) -> tuple[bool, int]:
+        rkey = f"planie:rl:{key}"
+        now_ms = int(time.time() * 1000)
+        window_ms = max(1000, int(window_seconds * 1000))
+        cutoff_ms = now_ms - window_ms
+        member = f"{now_ms}:{uuid.uuid4().hex[:8]}"
+
+        pipe = client.pipeline(transaction=True)
+        pipe.zremrangebyscore(rkey, 0, cutoff_ms)
+        pipe.zadd(rkey, {member: now_ms})
+        pipe.zcard(rkey)
+        pipe.zrange(rkey, 0, 0, withscores=True)
+        pipe.pexpire(rkey, window_ms + 1000)
+        results = pipe.execute()
+
+        count_after = int(results[2])
+        oldest_entries = results[3] or []
+        if count_after > limit:
+            client.zrem(rkey, member)
+            if oldest_entries:
+                oldest_ms = float(oldest_entries[0][1])
+                remaining_s = (window_ms - (now_ms - oldest_ms)) / 1000.0
+                retry_after = max(1, int(remaining_s) + 1)
+            else:
+                retry_after = max(1, int(window_seconds))
+            return False, retry_after
+        return True, 0
 
     def check(self, key: str, limit: int, window_seconds: float = 60.0) -> tuple[bool, int]:
         if limit <= 0:
             return True, 0
+        client = self._get_redis()
+        if client is not None:
+            return self._check_redis(client, key, limit, window_seconds)
         now = time.monotonic()
         cutoff = now - window_seconds
         with self._lock:
@@ -80,7 +162,86 @@ class RateLimiter:
             return True, 0
 
 
+class SharedCache:
+    """JSON cache backed by Redis with non-production in-memory TTL fallback."""
+
+    def __init__(self) -> None:
+        self._store: dict[str, tuple[float, str]] = {}
+        self._lock = threading.Lock()
+        self._redis_override: Any | None = None
+        self._redis_client: Any | None = None
+        self._redis_url_cached: str = ""
+
+    def set_redis_client(self, client: Any | None) -> None:
+        with self._lock:
+            self._redis_override = client
+            if client is None:
+                self._redis_client = None
+                self._redis_url_cached = ""
+
+    def _get_redis(self) -> Any | None:
+        with self._lock:
+            if self._redis_override is not None:
+                return self._redis_override
+            redis_url = (settings.REDIS_URL or "").strip()
+            if not redis_url:
+                return None
+            if self._redis_client is None or self._redis_url_cached != redis_url:
+                self._redis_client = _create_redis_client(redis_url)
+                self._redis_url_cached = redis_url
+            return self._redis_client
+
+    def get_json(self, key: str) -> Any | None:
+        client = self._get_redis()
+        if client is not None:
+            raw = client.get(f"planie:cache:{key}")
+            if raw is None:
+                return None
+            return json.loads(raw)
+        now = time.monotonic()
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            expires_at, raw = entry
+            if now >= expires_at:
+                self._store.pop(key, None)
+                return None
+            return json.loads(raw)
+
+    def set_json(self, key: str, value: Any, ttl_seconds: int = 300) -> None:
+        raw = json.dumps(value, default=str)
+        client = self._get_redis()
+        if client is not None:
+            client.set(f"planie:cache:{key}", raw, ex=max(1, int(ttl_seconds)))
+            return
+        expires_at = time.monotonic() + max(1, int(ttl_seconds))
+        with self._lock:
+            self._store[key] = (expires_at, raw)
+
+    def delete(self, key: str) -> None:
+        client = self._get_redis()
+        if client is not None:
+            client.delete(f"planie:cache:{key}")
+            return
+        with self._lock:
+            self._store.pop(key, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._store.clear()
+            client = self._redis_override or self._redis_client
+        if client is not None:
+            try:
+                keys = list(client.scan_iter(match="planie:cache:*"))
+                if keys:
+                    client.delete(*keys)
+            except Exception:
+                pass
+
+
 rate_limiter = RateLimiter()
+shared_cache = SharedCache()
 
 
 def _extract_client_key(request: Request) -> str:
@@ -177,3 +338,6 @@ def sanitize_spreadsheet_cell(value: Any) -> Any:
         if value[0] in ("\t", "\r") or (stripped and stripped[0] in _FORMULA_PREFIXES):
             return "'" + value
     return value
+
+
+escape_spreadsheet_formula = sanitize_spreadsheet_cell

@@ -25,13 +25,10 @@ def test_public_ai_providers_blocked_in_chat_and_vision(monkeypatch) -> None:
         assert ai_engine.resolve_llm_provider() == "rule_engine"
         assert ai_engine._provider_candidate_order() == ["rule_engine"]
 
-    def forbid_call(*args, **kwargs):
-        raise AssertionError("Public AI provider must never be called")
-
-    monkeypatch.setattr(ai_engine, "_call_gemini", forbid_call)
-    monkeypatch.setattr(ai_engine, "_call_openai", forbid_call)
-    monkeypatch.setattr(vision_extractor, "_call_gemini_vision", forbid_call)
-    monkeypatch.setattr(vision_extractor, "_call_openai_vision", forbid_call)
+    assert not hasattr(ai_engine, "_call_gemini")
+    assert not hasattr(ai_engine, "_call_openai")
+    assert not hasattr(vision_extractor, "_call_gemini_vision")
+    assert not hasattr(vision_extractor, "_call_openai_vision")
 
     res = ai_engine.run_ai_chat("Summarize cranes", {"title": "Test", "gfa_sqm": 10000}, user_role="pm")
     assert res.provider_used == "rule_engine"

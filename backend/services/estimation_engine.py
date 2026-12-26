@@ -269,7 +269,12 @@ def generate_project_estimation(
     base_unit_cost = w_avg(lambda b: b.get("unit_cost_usd_per_sqm", 780.0))
     compression_ratio = max(0.0, -assumptions.duration_buffer_pct / 100.0)
     acceleration_factor = 1.0 + (compression_ratio * float(CALIBRATION_DEFAULTS["acceleration_cost_slope"]))
-    contingency_delta_factor = (1.0 + assumptions.cost_contingency_pct / 100.0) / 1.10
+    contingency_pct = (
+        assumptions.cost_contingency_pct
+        if assumptions.cost_contingency_pct is not None
+        else 10.0
+    )
+    contingency_delta_factor = (1.0 + contingency_pct / 100.0) / 1.10
     labor_prod_cost_factor = (
         float(CALIBRATION_DEFAULTS["labor_prod_fixed_share"])
         + float(CALIBRATION_DEFAULTS["labor_prod_variable_share"]) * (1.0 / max(0.7, assumptions.manpower_productivity_factor))
@@ -798,7 +803,7 @@ def generate_project_estimation(
             "confidence_band_pct": confidence_band_pct,
             "low_estimate_millions": round(total_millions * (1.0 - confidence_band_pct / 100.0), 1),
             "high_estimate_millions": round(total_millions * (1.0 + confidence_band_pct / 100.0), 1),
-            "contingency_pct": assumptions.cost_contingency_pct,
+            "contingency_pct": contingency_pct,
             "categories": cost_categories,
             "cash_flow_monthly": cash_flow_monthly,
         },

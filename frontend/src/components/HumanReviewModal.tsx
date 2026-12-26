@@ -25,29 +25,33 @@ export const HumanReviewModal: React.FC<Props> = ({
   submitting,
 }) => {
   const [reviewerName, setReviewerName] = useState(defaultReviewerName);
-  const [notes, setNotes] = useState(data.latest_review?.notes || "");
+  const [notes, setNotes] = useState("");
   const [checklist, setChecklist] = useState<ReviewChecklistModel>({
-    substructure_duration_verified:
-      data.latest_review?.checklist.substructure_duration_verified ?? false,
-    equipment_quantities_confirmed:
-      data.latest_review?.checklist.equipment_quantities_confirmed ?? false,
-    manpower_histogram_checked:
-      data.latest_review?.checklist.manpower_histogram_checked ?? false,
-    cost_contingency_reviewed:
-      data.latest_review?.checklist.cost_contingency_reviewed ?? false,
+    substructure_duration_verified: false,
+    equipment_quantities_confirmed: false,
+    manpower_histogram_checked: false,
+    cost_contingency_reviewed: false,
   });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setReviewerName(data.latest_review?.reviewer_name || defaultReviewerName);
-      if (data.latest_review) {
+      if (data.review_status === "approved" && data.latest_review) {
         setChecklist(data.latest_review.checklist);
         setNotes(data.latest_review.notes);
+      } else {
+        setChecklist({
+          substructure_duration_verified: false,
+          equipment_quantities_confirmed: false,
+          manpower_histogram_checked: false,
+          cost_contingency_reviewed: false,
+        });
+        setNotes("");
       }
       setErrorMsg(null);
     }
-  }, [open, data.latest_review, defaultReviewerName]);
+  }, [open, data.review_status, data.latest_review, defaultReviewerName]);
 
   if (!open) return null;
 
@@ -149,7 +153,7 @@ export const HumanReviewModal: React.FC<Props> = ({
                 key: "cost_contingency_reviewed" as const,
                 title: "Validated Preliminary Cost Benchmark & Contingency Band",
                 desc: data.cost_module
-                  ? `$${data.cost_module.total_cost_millions.toFixed(1)}M (±${data.cost_module.confidence_band_pct}%) with ${data.assumptions.cost_contingency_pct}% contingency benchmarked vs. ${data.matched_benchmarks[0]?.project_code}.`
+                  ? `$${data.cost_module.total_cost_millions.toFixed(1)}M (±${data.cost_module.confidence_band_pct}%) with ${data.assumptions.cost_contingency_pct ?? 10}% contingency benchmarked vs. ${data.matched_benchmarks[0]?.project_code}.`
                   : "Reviewed preliminary cost envelope.",
               },
             ].map((item) => (

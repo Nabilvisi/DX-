@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -8,31 +8,113 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - planie_pg_data:/var/lib/postgresql/data
+    networks:
+      - planie_internal
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - planie_redis_data:/data
+    networks:
+      - planie_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ai_engine:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_KEEP_ALIVE: "30m"
+      OLLAMA_NUM_PARALLEL: "4"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - planie_internal
+    # Uncomment on hosts with NVIDIA Container Toolkit + GPU:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       APP_ENV: production
       DB_AUTO_CREATE: "false"
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_LLM_BASE_URL: http://ai_engine:11434/v1
+      OUTBOX_SYNC_FALLBACK: "false"
+      AI_POLICY_MODE: local_only
+      AUTO_LOCAL_SESSION: "false"
+    volumes:
+      - planie_uploads:/app/backend/uploads
+    networks:
+      - planie_internal
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai_engine:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 20s
       timeout: 5s
       retries: 3
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["python", "-m", "backend.workers.runner"]
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: production
+      DB_AUTO_CREATE: "false"
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_LLM_BASE_URL: http://ai_engine:11434/v1
+      OUTBOX_SYNC_FALLBACK: "false"
+      AI_POLICY_MODE: local_only
+    volumes:
+      - planie_uploads:/app/backend/uploads
+    networks:
+      - planie_internal
+    depends_on:
+      backend:
+        condition: service_healthy
 
   frontend:
     build:
@@ -45,9 +127,22 @@ services:
     restart: unless-stopped
     ports:
       - "8080:80"
+    networks:
+      - planie_internal
+      - planie_ingress
     depends_on:
       backend:
         condition: service_healthy
 
+networks:
+  planie_internal:
+    driver: bridge
+    internal: true
+  planie_ingress:
+    driver: bridge
+
 volumes:
   planie_pg_data:
+  planie_redis_data:
+  planie_uploads:
+  ollama_models:

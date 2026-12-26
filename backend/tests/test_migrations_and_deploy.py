@@ -97,9 +97,45 @@ def test_docker_compose_and_env_examples_complete() -> None:
     for var_name in set(re.findall(r"\$\{([A-Z0-9_]+)\}", compose_raw)):
         assert f"{var_name}=" in root_env_text, f"Missing {var_name} in root .env.example"
 
+    blocked_legacy_ai_fields = {"GEMINI_API_KEY", "GEMINI_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL"}
     backend_env_text = (BACKEND_DIR / ".env.example").read_text(encoding="utf-8")
+    backend_env_keys = {
+        line.split("=", 1)[0].strip()
+        for line in backend_env_text.splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    }
     for field_name in Settings.model_fields:
-        assert f"{field_name}=" in backend_env_text, f"Missing {field_name} in backend/.env.example"
+        if field_name in blocked_legacy_ai_fields:
+            assert field_name not in backend_env_keys, f"Blocked public AI key {field_name} must not appear in backend/.env.example"
+            continue
+        assert field_name in backend_env_keys, f"Missing {field_name} in backend/.env.example"
 
     gitignore_text = (PLANIE_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".env" in gitignore_text
+
+    # Validate isolated 6-service production Compose topology and Nginx SSE config
+    prod_path = PLANIE_ROOT / "docker-compose.prod.yml"
+    assert prod_path.exists()
+    prod_raw = prod_path.read_text(encoding="utf-8")
+    prod_data = yaml.safe_load(prod_raw)
+    prod_services = prod_data["services"]
+    expected_services = {"db", "redis", "ai_engine", "backend", "worker", "frontend"}
+    assert expected_services.issubset(prod_services.keys())
+    assert prod_services["db"]["image"] == "pgvector/pgvector:pg16"
+    assert prod_services["redis"]["image"] == "redis:7-alpine"
+    assert prod_services["ai_engine"]["image"] == "ollama/ollama:latest"
+    assert "backend.workers.runner" in " ".join(prod_services["worker"]["entrypoint"])
+    assert prod_data["networks"]["planie_internal"]["internal"] is True
+    for svc_name in ("db", "redis", "ai_engine", "backend", "worker"):
+        assert not prod_services[svc_name].get("ports"), f"{svc_name} must not expose host ports"
+        assert not services[svc_name].get("ports"), f"dev {svc_name} must not expose host ports"
+    for var_name in set(re.findall(r"\$\{([A-Z0-9_]+)\}", prod_raw)):
+        assert f"{var_name}=" in root_env_text, f"Missing {var_name} in root .env.example"
+    assert "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}" in prod_raw
+
+    nginx_conf = (PLANIE_ROOT / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+    assert "chat/stream" in nginx_conf
+    assert "proxy_buffering off;" in nginx_conf
+    assert "proxy_cache off;" in nginx_conf
+    assert "proxy_read_timeout 300s;" in nginx_conf
+
