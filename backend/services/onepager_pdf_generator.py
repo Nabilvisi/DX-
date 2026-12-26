@@ -244,7 +244,14 @@ def build_onepager_pdf(
     task_version = int(data.get("task_version") or 1)
     est_ver_label = _pdf_safe(estimate_version_id or f"v{task_version}", max_len=42, cost_restricted=cost_restricted)
     project_id = _pdf_safe(data.get("id") or "N/A", max_len=42)
-    source_name = _pdf_safe(data.get("sharepoint_source") or "local_json_mirror", max_len=40, cost_restricted=cost_restricted)
+    raw_source = data.get("sharepoint_source")
+    if isinstance(raw_source, dict):
+        source_val = raw_source.get("source") or raw_source.get("provider") or "local_excel_sync"
+        if raw_source.get("record_count"):
+            source_val = f"{source_val} ({raw_source['record_count']} projects)"
+    else:
+        source_val = raw_source or "local_json_mirror"
+    source_name = _pdf_safe(source_val, max_len=56, cost_restricted=cost_restricted)
 
     mode_label = _MODE_BADGES["construction"] if cost_restricted else _MODE_BADGES.get(raw_mode, _MODE_BADGES["pm"])
 
@@ -292,8 +299,8 @@ def build_onepager_pdf(
         f"Target: {target_dur} mos (Eff: {eff_dur} mos)"
     )
     c.setFillColor(colors.HexColor("#CBD5E1"))
-    c.setFont("Helvetica", 7.6)
-    c.drawString(MARGIN, 783, _truncate_for_width(c, _pdf_safe(meta_line, cost_restricted=cost_restricted), "Helvetica", 7.6, 370))
+    c.setFont("Helvetica", 7.1)
+    c.drawString(MARGIN, 783, _truncate_for_width(c, _pdf_safe(meta_line, cost_restricted=cost_restricted), "Helvetica", 7.1, 385))
 
     as_of_lbl = _pdf_safe(sched_mod.get("today_full_label") or "Baseline", max_len=28, cost_restricted=cost_restricted)
     c.setFont("Helvetica", 7.0)
@@ -469,7 +476,7 @@ def build_onepager_pdf(
             sim_pct = float(b.get("similarity_pct") if b.get("similarity_pct") is not None else b.get("similarity_score") or 0.0)
             cov_pct = float(b.get("weight_coverage") if b.get("weight_coverage") is not None else 100.0)
             weak = bool(b.get("is_weak_match")) or sim_pct < 70.0 or cov_pct < 70.0
-            flag_lbl = "LESS SIMILAR - PM" if weak else "SIMILAR"
+            flag_lbl = "LESS SIMILAR (PM)" if weak else "SIMILAR"
 
             if cost_restricted:
                 row_vals = [f"B{r_idx+1}", f"{code} -- {bname}", btype, bgfa, bdur, f"{sim_pct:.1f}%", f"{cov_pct:.0f}%", flag_lbl]
@@ -485,9 +492,9 @@ def build_onepager_pdf(
                     badge_bg = AMBER_BG if weak else TEAL_BG
                     badge_fg = colors.HexColor("#92400E") if weak else colors.HexColor("#115E59")
                     c.setFillColor(badge_bg)
-                    c.roundRect(col_x + 3, ry + 4.0, cw - 6, row_h - 8.0, 3, fill=1, stroke=0)
+                    c.roundRect(col_x + 2, ry + 4.0, cw - 4, row_h - 8.0, 3, fill=1, stroke=0)
                     c.setFillColor(badge_fg)
-                    c.setFont("Helvetica-Bold", 5.6)
+                    c.setFont("Helvetica-Bold", 5.2)
                     c.drawCentredString(col_x + cw / 2.0, ry + 8.0, val_txt)
                 else:
                     c.setFillColor(NAVY if c_i == 0 else TEXT_DARK)
@@ -562,7 +569,12 @@ def build_onepager_pdf(
     c.roundRect(MARGIN + 9, cur_y - 3, panel_w - 18, 16, 3, fill=1, stroke=0)
     c.setFillColor(pill_fg)
     c.setFont("Helvetica-Bold", 6.5)
-    rule_str = f"Rules: {', '.join(rule_ids)}" if rule_ids else "Rules: WBS-R01/R02/R03 Clear"
+    if rule_ids:
+        rule_str = f"Rules: {', '.join(rule_ids)}"
+    elif rep_status == "PASS":
+        rule_str = "Rules: WBS-R01/R02/R03 Clear"
+    else:
+        rule_str = "Insufficient WBS milestone inputs"
     c.drawString(MARGIN + 14, cur_y + 2.5, _truncate_for_width(c, f"WBS CHECK: {rep_status}  |  {rule_str}", "Helvetica-Bold", 6.5, panel_w - 28))
     cur_y -= 17
 
@@ -719,11 +731,11 @@ def build_onepager_pdf(
     # ------------------------------------------------------------------
     if is_draft:
         c.saveState()
+        c.setFillColor(colors.HexColor("#B45309"))
         try:
             c.setFillAlpha(0.14)
         except Exception:
             pass
-        c.setFillColor(colors.HexColor("#B45309"))
         c.translate(PAGE_W / 2.0, PAGE_H / 2.0)
         c.rotate(34)
         c.setFont("Helvetica-Bold", 34)
