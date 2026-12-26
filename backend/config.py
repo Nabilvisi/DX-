@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     LLM_NUM_CTX: int = 4096
     AI_MAX_CONCURRENCY: int = 1
     AI_KILL_SWITCH: bool = False
-    LLM_TIMEOUT_SECONDS: float = 30.0
+    LLM_TIMEOUT_SECONDS: float = 90.0
 
     # Shared State / Serving / Outbox
     REDIS_URL: str = ""

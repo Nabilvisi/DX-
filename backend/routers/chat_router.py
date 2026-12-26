@@ -81,11 +81,11 @@ def _chunk_text_for_stream(text: str, chunk_size: int = 24) -> list[str]:
     return chunks
 
 
-async def _call_local_llm_async(
+async def _stream_local_llm_turn(
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None = None,
-) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+) -> AsyncIterator[dict[str, Any]]:
     base = (settings.LOCAL_LLM_BASE_URL or "").strip().rstrip("/")
     if not base:
         raise ValueError("LOCAL_LLM_BASE_URL is not configured.")
@@ -94,54 +94,132 @@ async def _call_local_llm_async(
     api_key = (settings.LOCAL_LLM_API_KEY or "").strip()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    body: dict[str, Any] = {
-        "model": (settings.LOCAL_LLM_MODEL or "qwen2.5:3b").strip(),
-        "messages": messages,
-        "temperature": 0.1,
-        "max_tokens": 512,
-        "options": {"num_ctx": int(settings.LLM_NUM_CTX or 4096)},
-    }
-    if tools:
-        body["tools"] = tools
-        body["tool_choice"] = "auto"
 
-    timeout = float(settings.LLM_TIMEOUT_SECONDS or 30.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, headers=headers, json=body)
-        resp.raise_for_status()
-        content_type = (resp.headers.get("content-type") or "").lower()
-        if "text/event-stream" in content_type:
-            parts: list[str] = []
-            for raw_line in resp.text.splitlines():
-                line = raw_line.strip()
-                if not line.startswith("data:"):
+    def _build_body(include_tools: bool) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": (settings.LOCAL_LLM_MODEL or "qwen2.5:3b").strip(),
+            "messages": messages,
+            "temperature": 0.1,
+            "max_tokens": 512,
+            "stream": True,
+            "options": {"num_ctx": int(settings.LLM_NUM_CTX or 4096)},
+        }
+        if include_tools and tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        return payload
+
+    read_timeout = max(5.0, float(settings.LLM_TIMEOUT_SECONDS or 90.0))
+    timeout_cfg = httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=10.0)
+
+    async with httpx.AsyncClient(timeout=timeout_cfg) as client:
+        attempts = [True, False] if tools else [False]
+        for attempt_idx, include_tools in enumerate(attempts):
+            body = _build_body(include_tools)
+            async with client.stream("POST", url, headers=headers, json=body) as resp:
+                if resp.status_code == 400 and include_tools and attempt_idx + 1 < len(attempts):
+                    await resp.aread()
                     continue
-                payload_str = line[5:].strip()
-                if not payload_str or payload_str == "[DONE]":
-                    continue
-                try:
-                    ev = json.loads(payload_str)
-                    delta = (((ev.get("choices") or [{}])[0]).get("delta") or {}).get("content")
-                    if isinstance(delta, str):
-                        parts.append(delta)
-                except Exception:
-                    continue
-            text = "".join(parts).strip()
-            if not text:
-                raise ValueError("Empty streaming response from Local LLM.")
-            return text, [], {}
-        data = resp.json()
-        if not isinstance(data, dict):
-            raise ValueError("Malformed Local LLM response: expected JSON object.")
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-            raise ValueError("Malformed Local LLM response: missing choices.")
-        msg = choices[0].get("message") or {}
-        tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
-        usage = _extract_token_usage(data)
-        if isinstance(tool_calls, list) and tool_calls:
-            return "", tool_calls, usage
-        return _extract_openai_chat_text(data, "Local LLM"), [], usage
+                resp.raise_for_status()
+                content_type = (resp.headers.get("content-type") or "").lower()
+                if "text/event-stream" in content_type:
+                    parts: list[str] = []
+                    tool_calls_by_idx: dict[int, dict[str, Any]] = {}
+                    usage: dict[str, int] = {}
+                    async for raw_line in resp.aiter_lines():
+                        line = raw_line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if not payload_str or payload_str == "[DONE]":
+                            continue
+                        try:
+                            ev = json.loads(payload_str)
+                        except Exception:
+                            continue
+                        if not isinstance(ev, dict):
+                            continue
+                        ev_usage = _extract_token_usage(ev)
+                        if ev_usage:
+                            usage.update(ev_usage)
+                        choices = ev.get("choices")
+                        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                            continue
+                        delta = choices[0].get("delta") or choices[0].get("message") or {}
+                        if not isinstance(delta, dict):
+                            continue
+                        piece = delta.get("content")
+                        if isinstance(piece, str) and piece:
+                            parts.append(piece)
+                            yield {"kind": "delta", "delta": piece}
+                        tc_deltas = delta.get("tool_calls")
+                        if isinstance(tc_deltas, list):
+                            for tc_d in tc_deltas:
+                                if not isinstance(tc_d, dict):
+                                    continue
+                                idx = int(tc_d.get("index", 0) or 0)
+                                entry = tool_calls_by_idx.setdefault(
+                                    idx,
+                                    {
+                                        "id": str(tc_d.get("id") or f"call_wbs_{idx}"),
+                                        "type": str(tc_d.get("type") or "function"),
+                                        "function": {"name": "", "arguments": ""},
+                                    },
+                                )
+                                if tc_d.get("id"):
+                                    entry["id"] = str(tc_d["id"])
+                                fn_d = tc_d.get("function")
+                                if isinstance(fn_d, dict):
+                                    if isinstance(fn_d.get("name"), str) and fn_d["name"]:
+                                        entry["function"]["name"] += fn_d["name"]
+                                    if isinstance(fn_d.get("arguments"), str) and fn_d["arguments"]:
+                                        entry["function"]["arguments"] += fn_d["arguments"]
+                    assembled_tools = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)]
+                    full_text = "".join(parts).strip()
+                    yield {
+                        "kind": "done",
+                        "text": full_text,
+                        "tool_calls": assembled_tools,
+                        "usage": usage,
+                    }
+                    return
+
+                raw_bytes = await resp.aread()
+                data = json.loads(raw_bytes.decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("Malformed Local LLM response: expected JSON object.")
+                choices = data.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ValueError("Malformed Local LLM response: missing choices.")
+                msg = choices[0].get("message") or {}
+                tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
+                usage = _extract_token_usage(data)
+                if isinstance(tool_calls, list) and tool_calls:
+                    yield {"kind": "done", "text": "", "tool_calls": tool_calls, "usage": usage}
+                    return
+                yield {
+                    "kind": "done",
+                    "text": _extract_openai_chat_text(data, "Local LLM"),
+                    "tool_calls": [],
+                    "usage": usage,
+                }
+                return
+
+
+async def _call_local_llm_async(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+    text = ""
+    tool_calls: list[dict[str, Any]] = []
+    usage: dict[str, int] = {}
+    async for ev in _stream_local_llm_turn(messages, tools=tools):
+        if ev["kind"] == "done":
+            text = str(ev.get("text") or "")
+            tool_calls = list(ev.get("tool_calls") or [])
+            usage = dict(ev.get("usage") or {})
+    return text, tool_calls, usage
 
 
 async def _call_azure_async(
@@ -410,6 +488,9 @@ async def stream_project_chat_message(
             system_prompt = _build_system_instruction(sanitized_ctx, current_user.role, final_citations)
             local_prompt = _build_local_llm_system_instruction(sanitized_ctx, current_user.role, final_citations)
 
+            streamed_live_tokens = False
+            live_parts: list[str] = []
+
             for cand in candidates:
                 if cand == "rule_engine":
                     final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
@@ -423,16 +504,46 @@ async def stream_project_chat_message(
                     break
 
                 attempted.append(cand)
+                yield _sse_format(
+                    "stage",
+                    {
+                        "stage": "llm_generate",
+                        "message": f"Generating response via {get_model_name_for_provider(cand) or cand}...",
+                    },
+                )
                 prompt = local_prompt if cand == "local_llm" else system_prompt
                 messages: list[dict[str, Any]] = [
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": clean_message},
                 ]
-                call_fn = _call_local_llm_async if cand == "local_llm" else _call_azure_async
                 try:
-                    text, tool_calls, usage = await call_fn(messages, tools=[WBS_CHECK_TOOL_SCHEMA])
+                    text = ""
+                    tool_calls: list[dict[str, Any]] = []
+                    usage: dict[str, int] = {}
+                    if cand == "local_llm":
+                        async for ev in _stream_local_llm_turn(messages, tools=[WBS_CHECK_TOOL_SCHEMA]):
+                            if ev["kind"] == "delta":
+                                if not restricted:
+                                    streamed_live_tokens = True
+                                    delta_str = str(ev["delta"])
+                                    live_parts.append(delta_str)
+                                    yield _sse_format("token", {"delta": delta_str})
+                            elif ev["kind"] == "done":
+                                text = str(ev.get("text") or "")
+                                tool_calls = list(ev.get("tool_calls") or [])
+                                usage = dict(ev.get("usage") or {})
+                    else:
+                        text, tool_calls, usage = await _call_azure_async(messages, tools=[WBS_CHECK_TOOL_SCHEMA])
+
                     token_usage.update(usage)
                     if tool_calls:
+                        yield _sse_format(
+                            "stage",
+                            {
+                                "stage": "tool_call",
+                                "message": "Running deterministic WBS rule check...",
+                            },
+                        )
                         messages.append({"role": "assistant", "content": None, "tool_calls": tool_calls})
                         invoked: list[str] = []
                         for tc in tool_calls[:3]:
@@ -457,7 +568,25 @@ async def stream_project_chat_message(
                                 }
                             )
                         tool_invoked = ",".join(invoked) if invoked else None
-                        text2, _, usage2 = await call_fn(messages, tools=None)
+                        if cand == "local_llm":
+                            text2 = ""
+                            usage2: dict[str, int] = {}
+                            if live_parts and not restricted:
+                                sep = "\n\n"
+                                live_parts.append(sep)
+                                yield _sse_format("token", {"delta": sep})
+                            async for ev in _stream_local_llm_turn(messages, tools=None):
+                                if ev["kind"] == "delta":
+                                    if not restricted:
+                                        streamed_live_tokens = True
+                                        delta_str = str(ev["delta"])
+                                        live_parts.append(delta_str)
+                                        yield _sse_format("token", {"delta": delta_str})
+                                elif ev["kind"] == "done":
+                                    text2 = str(ev.get("text") or "")
+                                    usage2 = dict(ev.get("usage") or {})
+                        else:
+                            text2, _, usage2 = await _call_azure_async(messages, tools=None)
                         for k, v in usage2.items():
                             token_usage[k] = token_usage.get(k, 0) + v
                         text = text2
@@ -476,6 +605,11 @@ async def stream_project_chat_message(
                         "llm_stream_fallback",
                         extra={"provider": cand, "error_class": last_err},
                     )
+                    if streamed_live_tokens:
+                        sep = "\n\n---\n"
+                        yield _sse_format("token", {"delta": sep})
+                        streamed_live_tokens = False
+                        live_parts.clear()
             else:
                 final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
                 provider_used = "rule_engine"
@@ -489,6 +623,7 @@ async def stream_project_chat_message(
         # Enforce CM commercial output guard BEFORE emitting any token chunk.
         if restricted and contains_commercial_content(final_text):
             final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
+            streamed_live_tokens = False
             logger.warning(
                 "cm_llm_stream_output_redacted",
                 extra={"provider": provider_used, "project_id": project_id},
@@ -509,8 +644,9 @@ async def stream_project_chat_message(
             )
             db.flush()
 
-        for delta in _chunk_text_for_stream(final_text):
-            yield _sse_format("token", {"delta": delta})
+        if not streamed_live_tokens:
+            for delta in _chunk_text_for_stream(final_text):
+                yield _sse_format("token", {"delta": delta})
 
         latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
         bot_msg = ChatMessage(

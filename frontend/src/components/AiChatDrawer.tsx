@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Bot, Send, ShieldCheck, Sparkles, Square, User, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Bot,
+  ChevronDown,
+  ChevronUp,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  User,
+  X,
+} from "lucide-react";
 import { api } from "../api/client";
 import type { ChatCitation, ChatMessageItem, ViewModeType } from "../types/planie";
 
@@ -96,6 +107,7 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
   const [streamingCitations, setStreamingCitations] = useState<ChatCitation[]>([]);
   const [input, setInput] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
+  const [showSuggestions, setShowSuggestions] = useState<boolean>(true);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,6 +124,7 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
         setMessages(res.messages);
         setSuggestedPrompts(res.suggested_prompts);
         setProvider(res.active_provider);
+        setShowSuggestions(res.messages.length <= 1);
       })
       .catch(() => {});
   }, [projectId, open]);
@@ -163,6 +176,7 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
     };
 
     setSending(true);
+    setShowSuggestions(false);
     setInput("");
     setStageMessage("Connecting to PLANIE Genie...");
     setStreamingContent("");
@@ -243,11 +257,11 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
   };
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[440px] bg-white shadow-2xl border-l border-slate-200 flex flex-col">
+    <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[440px] h-dvh max-h-dvh bg-white shadow-2xl border-l border-slate-200 flex flex-col overflow-hidden">
       {/* Header */}
-      <div className="px-4 py-3.5 bg-[#0B1B3A] text-white flex items-center justify-between">
+      <div className="px-3.5 py-2.5 sm:px-4 sm:py-3.5 bg-[#0B1B3A] text-white flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-teal-600 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-teal-600 flex items-center justify-center shrink-0">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
           <div>
@@ -260,7 +274,7 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
                 {activeMode}
               </span>
             </div>
-            <p className="text-[11px] text-slate-300">
+            <p className="text-[11px] text-slate-300 hidden sm:block">
               RBAC-isolated engineering &amp; SharePoint benchmark review
             </p>
           </div>
@@ -274,16 +288,16 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
       </div>
 
       {/* Explicit AI Advisory Disclaimer Badge */}
-      <div className="px-3.5 py-1.5 bg-slate-100 border-b border-slate-200 text-[10px] font-semibold text-slate-600 flex items-center gap-1.5">
+      <div className="px-3.5 py-1.5 bg-slate-100 border-b border-slate-200 text-[10px] font-semibold text-slate-600 flex items-center gap-1.5 shrink-0">
         <ShieldCheck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-        <span>
+        <span className="truncate sm:whitespace-normal">
           AI Advisory Only — Python owns all deterministic schedule, resource &amp; cost calculations.
         </span>
       </div>
 
       {/* Fallback Notice */}
       {fallbackNotice && (
-        <div className="px-3.5 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-start justify-between gap-2">
+        <div className="px-3.5 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 flex items-start justify-between gap-2 shrink-0">
           <div className="flex items-start gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
             <span>{fallbackNotice}</span>
@@ -300,7 +314,7 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
       )}
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#F4F7FA]">
+      <div className="flex-1 min-h-[140px] overflow-y-auto p-3.5 sm:p-4 space-y-3 bg-[#F4F7FA]">
         {messages.map((msg) => {
           const isUser = msg.sender === "user";
           return (
@@ -392,24 +406,35 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
 
       {/* Quick Prompt Chips */}
       {suggestedPrompts.length > 0 && (
-        <div className="px-3.5 py-2.5 bg-white border-t border-slate-200 space-y-1.5">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Suggested Engineering Queries
-          </p>
-          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-            {suggestedPrompts.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                disabled={sending}
-                onClick={() => sendQuery(prompt)}
-                className="text-left text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-slate-700 border border-slate-200 transition truncate max-w-full"
-                title={prompt}
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
+        <div className="px-3.5 py-2 bg-white border-t border-slate-200 shrink-0 space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setShowSuggestions((v) => !v)}
+            className="w-full flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-slate-700"
+          >
+            <span>Suggested Engineering Queries ({suggestedPrompts.length})</span>
+            {showSuggestions ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5" />
+            )}
+          </button>
+          {showSuggestions && (
+            <div className="flex flex-nowrap sm:flex-wrap gap-1.5 overflow-x-auto sm:overflow-y-auto sm:max-h-20 pb-0.5">
+              {suggestedPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={sending}
+                  onClick={() => sendQuery(prompt)}
+                  className="shrink-0 sm:shrink text-left text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-slate-700 border border-slate-200 transition truncate max-w-[260px] sm:max-w-full"
+                  title={prompt}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -419,7 +444,7 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
           e.preventDefault();
           sendQuery(input);
         }}
-        className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
+        className="p-3 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0"
       >
         <input
           type="text"
