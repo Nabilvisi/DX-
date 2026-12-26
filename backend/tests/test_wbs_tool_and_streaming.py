@@ -533,3 +533,201 @@ def test_ai_max_concurrency_semaphore_serializes_requests(
     assert peak_occupancy == 1
     assert total_completed == 3
 
+
+@respx.mock
+def test_real_ollama_sse_streaming_tool_reassembly_cm_buffer_and_400_retry(
+    client: TestClient,
+    pm_headers: dict[str, str],
+    cm_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proj_id = _create_project(
+        client,
+        pm_headers,
+        "Real SSE Streaming Tower",
+        files={"files": ("synth.xml", SYNTHETIC_WP1_MSPDI_XML, "application/xml")},
+        use_sample=False,
+    )
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "local_llm")
+    monkeypatch.setattr(settings, "LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr(settings, "LOCAL_LLM_MODEL", "qwen2.5:14b")
+    monkeypatch.setattr(settings, "LLM_NUM_CTX", 8192)
+    monkeypatch.setattr(settings, "AI_MAX_CONCURRENCY", 2)
+
+    def _sse_body(chunks: list[dict[str, Any]]) -> str:
+        return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+    # 1. Incremental SSE streaming sends stream=True and forwards deltas live
+    seen_bodies: list[dict[str, Any]] = []
+
+    def _sse_plain_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_bodies.append(body)
+        sse_text = _sse_body(
+            [
+                {"choices": [{"delta": {"content": "Recommend "}}]},
+                {"choices": [{"delta": {"content": "2x Tower Cranes "}}]},
+                {"choices": [{"delta": {"content": "[P2]."}}], "usage": {"prompt_tokens": 60, "completion_tokens": 10, "total_tokens": 70}},
+            ]
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_text.encode("utf-8"))
+
+    respx.post("http://127.0.0.1:11434/v1/chat/completions").mock(side_effect=_sse_plain_handler)
+    r1 = client.post(
+        f"/api/projects/{proj_id}/chat/stream",
+        headers=pm_headers,
+        json={"message": "Why 2 tower cranes?", "active_mode": "pm"},
+    )
+    assert r1.status_code == 200
+    assert seen_bodies[0]["stream"] is True
+    assert f"(ID: {proj_id})" in seen_bodies[0]["messages"][0]["content"]
+    evs1 = _parse_sse(r1.text)
+    toks1 = [d["delta"] for t, d in evs1 if t == "token"]
+    assert toks1 == ["Recommend ", "2x Tower Cranes ", "[P2]."]
+    assert evs1[-1][0] == "done"
+    assert evs1[-1][1]["provider_used"] == "local_llm"
+    assert evs1[-1][1]["fallback_used"] is False
+    assert evs1[-1][1]["token_usage"]["total_tokens"] == 70
+
+    # 2. Streamed tool_calls split across chunks reassemble check_wbs_draft and stream pass 2
+    args_json = json.dumps({"project_id": proj_id})
+    mid = len(args_json) // 2
+
+    def _sse_tool_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        msgs = body.get("messages") or []
+        if any(m.get("role") == "tool" for m in msgs if isinstance(m, dict)):
+            sse2 = _sse_body(
+                [
+                    {"choices": [{"delta": {"content": "WBS audit "}}]},
+                    {"choices": [{"delta": {"content": "passed cleanly [P1]."}}], "usage": {"prompt_tokens": 80, "completion_tokens": 12, "total_tokens": 92}},
+                ]
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse2.encode("utf-8"))
+        sse1 = _sse_body(
+            [
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_stream_wbs",
+                                        "type": "function",
+                                        "function": {"name": "check_wbs_", "arguments": args_json[:mid]},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {"name": "draft", "arguments": args_json[mid:]},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            ]
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse1.encode("utf-8"))
+
+    respx.post("http://127.0.0.1:11434/v1/chat/completions").mock(side_effect=_sse_tool_handler)
+    r2 = client.post(
+        f"/api/projects/{proj_id}/chat/stream",
+        headers=pm_headers,
+        json={"message": "Audit WBS schedule rules.", "active_mode": "pm"},
+    )
+    assert r2.status_code == 200
+    evs2 = _parse_sse(r2.text)
+    assert any(t == "stage" and d.get("stage") == "tool_call" for t, d in evs2)
+    assert evs2[-1][1]["tool_invoked"] == "check_wbs_draft"
+    assert evs2[-1][1]["provider_used"] == "local_llm"
+    assert "passed cleanly" in "".join(d["delta"] for t, d in evs2 if t == "token")
+
+    # 3. Streamed CM response containing commercial figures is buffered & redacted before any token emits
+    def _sse_cm_leak_handler(request: httpx.Request) -> httpx.Response:
+        sse_leak = _sse_body(
+            [
+                {"choices": [{"delta": {"content": "Total budget is $25,000,000 "}}]},
+                {"choices": [{"delta": {"content": "with 10% margin."}}]},
+            ]
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_leak.encode("utf-8"))
+
+    respx.post("http://127.0.0.1:11434/v1/chat/completions").mock(side_effect=_sse_cm_leak_handler)
+    r3 = client.post(
+        f"/api/projects/{proj_id}/chat/stream",
+        headers=cm_headers,
+        json={"message": "Summarize site plan.", "active_mode": "construction"},
+    )
+    assert r3.status_code == 200
+    evs3 = _parse_sse(r3.text)
+    emitted_cm = "".join(d["delta"] for t, d in evs3 if t == "token")
+    assert "$25,000,000" not in emitted_cm
+    assert "margin" not in emitted_cm.lower()
+
+    db_gen = client.app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        red_log = (
+            db.query(AuditLog)
+            .filter(AuditLog.project_id == proj_id, AuditLog.action == "SECURITY_CM_OUTPUT_REDACTED")
+            .first()
+        )
+        assert red_log is not None
+    finally:
+        try:
+            next(db_gen)
+        except StopIteration:
+            pass
+
+    # 4. HTTP 400 "does not support tools" auto-retries without tools on both /chat/stream and /chat
+    retry_attempts: list[bool] = []
+
+    def _reject_tools_400(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        has_tools = "tools" in body
+        retry_attempts.append(has_tools)
+        if has_tools:
+            return httpx.Response(400, json={"error": {"message": "model does not support tools"}})
+        if body.get("stream"):
+            sse_ok = _sse_body([{"choices": [{"delta": {"content": "Stream OK without tools [P1]."}}]}])
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_ok.encode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Sync OK without tools [P1]."}}]},
+        )
+
+    respx.post("http://127.0.0.1:11434/v1/chat/completions").mock(side_effect=_reject_tools_400)
+    r4_stream = client.post(
+        f"/api/projects/{proj_id}/chat/stream",
+        headers=pm_headers,
+        json={"message": "Explain tower cranes.", "active_mode": "pm"},
+    )
+    assert r4_stream.status_code == 200
+    assert _parse_sse(r4_stream.text)[-1][1]["provider_used"] == "local_llm"
+    assert _parse_sse(r4_stream.text)[-1][1]["fallback_used"] is False
+    assert retry_attempts == [True, False]
+
+    retry_attempts.clear()
+    r4_sync = client.post(
+        f"/api/projects/{proj_id}/chat",
+        headers=pm_headers,
+        json={"message": "Explain tower cranes.", "active_mode": "pm"},
+    )
+    assert r4_sync.status_code == 200
+    assert r4_sync.json()["provider_used"] == "local_llm"
+    assert r4_sync.json()["fallback_used"] is False
+    assert retry_attempts == [True, False]
+
+

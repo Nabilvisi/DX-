@@ -230,6 +230,20 @@ def run_e2e(screenshots_dir: Path | None) -> None:
                 if screenshots_dir:
                     pm_page.screenshot(path=str(screenshots_dir / "e2e_pm_dashboard.png"), full_page=True)
 
+                # Mobile landscape viewport check (844x390) ensuring AiChatDrawer messages aren't crushed
+                pm_page.set_viewport_size({"width": 844, "height": 390})
+                pm_page.get_by_role("button", name="AI Genie Chat").click()
+                pm_page.wait_for_selector("aside .bg-white:has-text('Crane')", timeout=10000)
+                msg_box = pm_page.locator("aside .overflow-y-auto").first.bounding_box()
+                assert msg_box is not None and msg_box["height"] >= 120, (
+                    f"Mobile chat messages pane too short: {msg_box}"
+                )
+                if screenshots_dir:
+                    pm_page.screenshot(path=str(screenshots_dir / "e2e_mobile_chat.png"))
+                pm_page.locator("aside button").first.click()
+                pm_page.set_viewport_size({"width": 1440, "height": 960})
+                print(f"[E2E] Mobile landscape chat drawer height OK ({msg_box['height']:.0f}px)")
+
                 # Optimistic locking 409 check using PM session token
                 token = pm_page.evaluate("() => localStorage.getItem('planie_token') || localStorage.getItem('token') || ''")
                 if not token:
