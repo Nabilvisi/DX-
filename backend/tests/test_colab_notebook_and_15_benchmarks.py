@@ -85,6 +85,11 @@ def test_colab_preview_notebook_valid_ast_clean_and_safe() -> None:
     assert "LLM_NUM_CTX" in raw
     assert "AI_POLICY_MODE" in raw
     assert "shimizu_benchmarks_15_anonymized.xlsx" in raw
+    assert "A100" in raw
+    assert "qwen2.5:14b" in raw
+    assert "gemma3:12b" in raw
+    assert "OLLAMA_FLASH_ATTENTION" in raw
+    assert 'BRANCH = \\"main\\"' in raw
 
     # Zero secret tokens hardcoded
     for pat in (r"AIza[0-9A-Za-z\-_]{35}", r"sk-[A-Za-z0-9]{20,}", r"(?:ghp_|github_pat_)[A-Za-z0-9_]{20,}"):
