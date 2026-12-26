@@ -35,6 +35,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\reset_demo.ps1
 - **Backend API & Swagger Docs:** http://127.0.0.1:8000/docs
 
 ### Google Colab Single-Port Preview (Synthetic Data Only)
+Open [notebooks/planie_colab_preview.ipynb](notebooks/planie_colab_preview.ipynb) in Google Colab (**T4 GPU** runtime) for 1-click live preview with Ollama, Redis, the validated 15-project synthetic benchmark pack (`backend/data/shimizu_benchmarks_15_anonymized.xlsx`), and a `cloudflared` HTTPS tunnel — or run locally on Linux:
 ```bash
 ./scripts/colab_run_preview.sh
 ```

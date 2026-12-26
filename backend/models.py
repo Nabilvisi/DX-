@@ -125,7 +125,9 @@ class OutboxJob(Base):
     idempotency_key: Mapped[str] = mapped_column(String(160), unique=True, index=True, nullable=False)
     project_id: Mapped[str] = mapped_column(String(36), ForeignKey("project_runs.id"), index=True, nullable=False)
     job_type: Mapped[str] = mapped_column(String(64), default="estimation_pipeline", nullable=False)
-    estimate_version_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("estimate_versions.id"), nullable=True)
+    estimate_version_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("estimate_versions.id", ondelete="SET NULL"), nullable=True
+    )
     payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True, nullable=False)  # QUEUED|RUNNING|RETRY_WAIT|SUCCEEDED|DEAD
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -136,6 +138,7 @@ class OutboxJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="outbox_jobs")
+    estimate_version: Mapped["EstimateVersion | None"] = relationship("EstimateVersion")
 
 
 class ProjectTask(Base):

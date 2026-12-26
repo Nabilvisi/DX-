@@ -55,7 +55,7 @@ def upgrade() -> None:
         sa.Column("last_error", sa.Text(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["estimate_version_id"], ["estimate_versions.id"]),
+        sa.ForeignKeyConstraint(["estimate_version_id"], ["estimate_versions.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["project_id"], ["project_runs.id"]),
         sa.PrimaryKeyConstraint("id"),
     )

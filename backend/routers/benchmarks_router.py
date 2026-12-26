@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zipfile import BadZipFile
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy.orm import Session
@@ -16,7 +16,11 @@ from backend.config import DATA_DIR, SAMPLE_DATA_DIR, settings
 from backend.database import get_db
 from backend.models import AuditLog, User
 from backend.schemas import BenchmarkExcelUploadResponse, BenchmarkSyncResponse
-from backend.scripts.import_benchmarks import generate_template, import_benchmarks_from_excel
+from backend.scripts.import_benchmarks import (
+    generate_anonymized_15_workbook,
+    generate_template,
+    import_benchmarks_from_excel,
+)
 from backend.security import validate_upload
 from backend.services.file_parser import ensure_sample_spec_pdf
 from backend.services.sharepoint_provider import get_sharepoint_provider, reset_sharepoint_provider
@@ -77,15 +81,23 @@ def sync_sharepoint_benchmarks(
 @router.get("/benchmarks/template")
 def download_benchmark_template(
     pm_user: Annotated[User, Depends(require_pm_user)],
+    preset: Annotated[Literal["starter_6", "anonymized_15"], Query()] = "starter_6",
 ) -> FileResponse:
     """Download the Shimizu historical project benchmarks Excel template (PM only)."""
     _ = pm_user
-    template_path = DATA_DIR / "shimizu_benchmarks_template.xlsx"
-    if not template_path.exists():
-        generate_template(template_path, json_path=Path(settings.HISTORICAL_JSON_PATH))
+    if preset == "anonymized_15":
+        template_path = DATA_DIR / "shimizu_benchmarks_15_anonymized.xlsx"
+        if not template_path.exists():
+            generate_anonymized_15_workbook(template_path)
+        filename = "shimizu_benchmarks_15_anonymized.xlsx"
+    else:
+        template_path = DATA_DIR / "shimizu_benchmarks_template.xlsx"
+        if not template_path.exists():
+            generate_template(template_path, json_path=Path(settings.HISTORICAL_JSON_PATH))
+        filename = "shimizu_benchmarks_template.xlsx"
     return FileResponse(
         path=str(template_path),
-        filename="shimizu_benchmarks_template.xlsx",
+        filename=filename,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 

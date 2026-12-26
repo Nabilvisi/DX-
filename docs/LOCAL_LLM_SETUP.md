@@ -53,6 +53,7 @@ Weights are cached under `%USERPROFILE%\.foundry\cache\models` (outside OneDrive
 
 ## 4. Option C — Google Colab Preview (Ubuntu Linux + T4 GPU, Synthetic Data Only)
 
+Open [notebooks/planie_colab_preview.ipynb](../notebooks/planie_colab_preview.ipynb) on a **T4 GPU** runtime for 1-click setup (Ollama + Redis + validated 15-project Excel benchmark pack + `cloudflared` tunnel), or run the shell helper directly:
 ```bash
 # Assumes Ollama is running locally on Colab (default http://127.0.0.1:11434) with qwen2.5:3b pulled
 chmod +x scripts/colab_run_preview.sh

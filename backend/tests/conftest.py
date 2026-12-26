@@ -3,10 +3,9 @@ from __future__ import annotations
 from collections.abc import Generator
 import os
 from pathlib import Path
-import pytest
-from sqlalchemy import text
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+import pytest
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 import backend.config as config_mod
@@ -75,6 +74,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCli
             connect_args={"check_same_thread": False},
             future=True,
         )
+
+        @event.listens_for(test_engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
         Base.metadata.create_all(bind=test_engine)
 
     TestingSessionLocal = sessionmaker(bind=test_engine, autoflush=False, autocommit=False, expire_on_commit=False)

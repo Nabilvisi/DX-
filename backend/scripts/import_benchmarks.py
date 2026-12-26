@@ -59,6 +59,9 @@ TEMPLATE_COLUMNS: list[tuple[str, str, str, int]] = [
     ("temporary_works_cost_pct", "Temporary Works Cost (%)", "Share of total cost % (optional)", 22),
     ("equipment_cost_pct", "Equipment Cost (%)", "Share of total cost % (optional)", 18),
     ("preliminary_overheads_cost_pct", "Prelims & Overheads (%)", "Share of total cost % (optional)", 22),
+    ("phase_windows_spec", "Phase Windows (Sub/Super/Facade/Fin)", "Optional: 0.00-0.28;0.20-0.72;0.42-0.86;0.52-1.00", 34),
+    ("trade_shares_spec", "Trade Shares % (Form/Rebar/Conc/MEP/Steel)", "Optional: 25,21,13,28,13 (sum ~100%)", 30),
+    ("long_lead_spec", "Long-Lead Packages (Item|Category|Weeks|Month; ...)", "Optional semicolon-separated entries", 48),
 ]
 
 SHAREPOINT_CSV_COLUMNS: list[str] = [
@@ -128,6 +131,120 @@ def _to_int(val: Any) -> int | None:
     return int(round(num))
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+_PHASE_KEYS: tuple[str, ...] = ("substructure", "superstructure", "facade", "finishing")
+_TRADE_KEYS: tuple[str, ...] = ("formwork", "rebar", "concrete", "mep", "steel")
+
+
+def _reject_formula_prefix(value: str, field_name: str = "text") -> str:
+    if value:
+        stripped = value.lstrip()
+        if value[0] in ("\t", "\r") or (stripped and stripped[0] in _FORMULA_PREFIXES):
+            raise ValueError(
+                f"{field_name} cannot start with a spreadsheet formula prefix ('{value[0]}')."
+            )
+    return value
+
+
+def _parse_phase_windows_spec(raw: str | None) -> dict[str, list[float]] | None:
+    if raw is None or not str(raw).strip():
+        return None
+    parts = [p.strip() for p in str(raw).strip().split(";") if p.strip()]
+    if len(parts) != 4:
+        raise ValueError(
+            "Phase Windows must have 4 semicolon-separated ranges: Sub;Super;Facade;Fin (e.g. 0.00-0.28;0.20-0.72;0.42-0.86;0.52-1.00)."
+        )
+    out: dict[str, list[float]] = {}
+    for key, part in zip(_PHASE_KEYS, parts):
+        bounds = [b.strip() for b in part.split("-")]
+        if len(bounds) != 2:
+            raise ValueError(f"Invalid phase window range '{part}' for {key}; expected start-end.")
+        s_val = float(bounds[0])
+        e_val = float(bounds[1])
+        if not (0.0 <= s_val < e_val <= 1.0):
+            raise ValueError(f"Phase window '{key}' must satisfy 0.0 <= start < end <= 1.0 (got {s_val}-{e_val}).")
+        out[key] = [round(s_val, 3), round(e_val, 3)]
+    if abs(out["finishing"][1] - 1.0) > 1e-3:
+        raise ValueError(f"Phase window 'finishing' must end at 1.0 (got {out['finishing'][1]}).")
+    return out
+
+
+def _format_phase_windows_spec(windows: dict[str, list[float]] | None) -> str:
+    if not windows:
+        return ""
+    return ";".join(
+        f"{float(windows[k][0]):.2f}-{float(windows[k][1]):.2f}"
+        for k in _PHASE_KEYS
+        if k in windows and isinstance(windows[k], (list, tuple)) and len(windows[k]) == 2
+    )
+
+
+def _parse_trade_shares_spec(raw: str | None) -> dict[str, float] | None:
+    if raw is None or not str(raw).strip():
+        return None
+    parts = [p.strip() for p in str(raw).strip().split(",") if p.strip()]
+    if len(parts) != 5:
+        raise ValueError(
+            "Trade Shares % must have 5 comma-separated numbers: Formwork,Rebar,Concrete,MEP,Steel (e.g. 25,21,13,28,13)."
+        )
+    vals = [float(p) for p in parts]
+    if any(v <= 0 for v in vals):
+        raise ValueError("All 5 Trade Shares % values must be > 0.")
+    total = sum(vals)
+    if abs(total - 100.0) > 1.5:
+        raise ValueError(f"Trade Shares % must sum to ~100% (got {total:.1f}%).")
+    return {k: round(v, 1) for k, v in zip(_TRADE_KEYS, vals)}
+
+
+def _format_trade_shares_spec(shares: dict[str, float] | None) -> str:
+    if not shares:
+        return ""
+    return ",".join(f"{float(shares[k]):g}" for k in _TRADE_KEYS if k in shares)
+
+
+def _parse_long_lead_spec(raw: str | None) -> list[dict[str, Any]] | None:
+    if raw is None or not str(raw).strip():
+        return None
+    entries = [e.strip() for e in str(raw).strip().split(";") if e.strip()]
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        parts = [p.strip() for p in entry.split("|")]
+        if len(parts) != 4:
+            raise ValueError(
+                f"Invalid Long-Lead entry '{entry}'; expected 'Item|Category|Weeks|Month'."
+            )
+        item_name, category, weeks_s, month_s = parts
+        _reject_formula_prefix(item_name, "Long-Lead item")
+        _reject_formula_prefix(category, "Long-Lead category")
+        if not item_name or not category:
+            raise ValueError(f"Long-Lead item and category cannot be blank in '{entry}'.")
+        lead_weeks = int(round(float(weeks_s)))
+        req_month = int(round(float(month_s)))
+        if lead_weeks < 1 or lead_weeks > 156:
+            raise ValueError(f"Long-Lead weeks must be 1..156 in '{entry}'.")
+        if req_month < 1 or req_month > 180:
+            raise ValueError(f"Long-Lead required_on_site_month must be 1..180 in '{entry}'.")
+        out.append(
+            {
+                "item": item_name,
+                "category": category,
+                "lead_weeks": lead_weeks,
+                "required_on_site_month": req_month,
+            }
+        )
+    return out or None
+
+
+def _format_long_lead_spec(items: list[dict[str, Any]] | None) -> str:
+    if not items:
+        return ""
+    return "; ".join(
+        f"{it['item']}|{it['category']}|{int(it['lead_weeks'])}|{int(it['required_on_site_month'])}"
+        for it in items
+        if isinstance(it, dict) and {"item", "category", "lead_weeks", "required_on_site_month"}.issubset(it.keys())
+    )
+
+
 class BenchmarkRowInput(BaseModel):
     """Pydantic row validator for Excel historical benchmark rows."""
 
@@ -160,12 +277,27 @@ class BenchmarkRowInput(BaseModel):
     equipment_cost_pct: float | None = Field(default=None, gt=0, le=100)
     preliminary_overheads_cost_pct: float | None = Field(default=None, gt=0, le=100)
 
+    phase_windows_spec: str | None = Field(default=None, max_length=200)
+    trade_shares_spec: str | None = Field(default=None, max_length=120)
+    long_lead_spec: str | None = Field(default=None, max_length=2000)
+
     @field_validator("project_code", "name", "location", "structural_system", "facade_system", mode="before")
     @classmethod
-    def _clean_text(cls, value: Any) -> Any:
+    def _clean_text(cls, value: Any, info: Any) -> Any:
         if value is None:
             return value
-        return str(value).strip()
+        cleaned = str(value).strip()
+        return _reject_formula_prefix(cleaned, str(info.field_name or "text"))
+
+    @field_validator("phase_windows_spec", "trade_shares_spec", "long_lead_spec", mode="before")
+    @classmethod
+    def _clean_optional_spec(cls, value: Any, info: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned:
+            return None
+        return _reject_formula_prefix(cleaned, str(info.field_name or "spec"))
 
     @field_validator("project_type", mode="before")
     @classmethod
@@ -200,6 +332,10 @@ class BenchmarkRowInput(BaseModel):
             total_pct = sum(float(p) for p in pcts if p is not None)
             if abs(total_pct - 100.0) > 1.5:
                 raise ValueError(f"Cost distribution percentages must sum to ~100% (got {total_pct:.1f}%).")
+
+        _parse_phase_windows_spec(self.phase_windows_spec)
+        _parse_trade_shares_spec(self.trade_shares_spec)
+        _parse_long_lead_spec(self.long_lead_spec)
         return self
 
     def to_canonical_dict(self, existing: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -254,27 +390,39 @@ class BenchmarkRowInput(BaseModel):
                 )
                 defaulted_fields.append("cost_distribution_pct")
 
-        existing_trade_shares = ((existing or {}).get("manpower_benchmarks") or {}).get("trade_shares_pct")
-        if existing_trade_shares:
-            trade_shares = dict(existing_trade_shares)
+        parsed_trades = _parse_trade_shares_spec(self.trade_shares_spec)
+        if parsed_trades is not None:
+            trade_shares = parsed_trades
         else:
-            trade_shares = dict(
-                DEFAULT_TRADE_SHARES_BY_TYPE.get(self.project_type, DEFAULT_TRADE_SHARES_BY_TYPE["high_rise_commercial"])
-            )
-            defaulted_fields.append("manpower_benchmarks.trade_shares_pct")
+            existing_trade_shares = ((existing or {}).get("manpower_benchmarks") or {}).get("trade_shares_pct")
+            if existing_trade_shares:
+                trade_shares = dict(existing_trade_shares)
+            else:
+                trade_shares = dict(
+                    DEFAULT_TRADE_SHARES_BY_TYPE.get(self.project_type, DEFAULT_TRADE_SHARES_BY_TYPE["high_rise_commercial"])
+                )
+                defaulted_fields.append("manpower_benchmarks.trade_shares_pct")
 
-        existing_phase_windows = (existing or {}).get("phase_windows_norm")
-        if existing_phase_windows:
-            phase_windows = dict(existing_phase_windows)
+        parsed_windows = _parse_phase_windows_spec(self.phase_windows_spec)
+        if parsed_windows is not None:
+            phase_windows = parsed_windows
         else:
-            phase_windows = dict(
-                DEFAULT_PHASE_WINDOWS_BY_TYPE.get(self.project_type, DEFAULT_PHASE_WINDOWS_BY_TYPE["high_rise_commercial"])
-            )
-            defaulted_fields.append("phase_windows_norm")
+            existing_phase_windows = (existing or {}).get("phase_windows_norm")
+            if existing_phase_windows:
+                phase_windows = dict(existing_phase_windows)
+            else:
+                phase_windows = dict(
+                    DEFAULT_PHASE_WINDOWS_BY_TYPE.get(self.project_type, DEFAULT_PHASE_WINDOWS_BY_TYPE["high_rise_commercial"])
+                )
+                defaulted_fields.append("phase_windows_norm")
 
-        lead_times = list((existing or {}).get("procurement_lead_times_weeks") or [])
-        if not lead_times:
-            defaulted_fields.append("procurement_lead_times_weeks")
+        parsed_leads = _parse_long_lead_spec(self.long_lead_spec)
+        if parsed_leads is not None:
+            lead_times = parsed_leads
+        else:
+            lead_times = list((existing or {}).get("procurement_lead_times_weeks") or [])
+            if not lead_times:
+                defaulted_fields.append("procurement_lead_times_weeks")
 
         facade_val = self.facade_system
         if not facade_val or "facade_system" not in self.model_fields_set:
@@ -374,6 +522,9 @@ def _project_to_template_row(project: dict[str, Any]) -> list[Any]:
         cost.get("temporary_works"),
         cost.get("equipment"),
         cost.get("preliminary_overheads"),
+        _format_phase_windows_spec(project.get("phase_windows_norm")),
+        _format_trade_shares_spec(man.get("trade_shares_pct")),
+        _format_long_lead_spec(project.get("procurement_lead_times_weeks")),
     ]
 
 
@@ -525,8 +676,10 @@ def parse_and_validate_excel_rows(input_xlsx: Path) -> list[BenchmarkRowInput]:
         raise FileNotFoundError(f"Excel file not found: {input_xlsx}")
 
     wb = load_workbook(input_xlsx, data_only=True)
+    wb_raw = load_workbook(input_xlsx, data_only=False)
     try:
         ws = wb["Benchmarks"] if "Benchmarks" in wb.sheetnames else wb.active
+        ws_raw = wb_raw["Benchmarks"] if "Benchmarks" in wb_raw.sheetnames else wb_raw.active
 
         header_row_idx: int | None = None
         col_map: dict[str, int] = {}
@@ -562,16 +715,37 @@ def parse_and_validate_excel_rows(input_xlsx: Path) -> list[BenchmarkRowInput]:
             "preliminary_overheads_cost_pct",
         }
         int_fields = {"completion_year", "floors_above", "basements", "actual_duration_months", "mobile_cranes_base"}
+        text_fields = {
+            "project_code",
+            "name",
+            "location",
+            "structural_system",
+            "facade_system",
+            "phase_windows_spec",
+            "trade_shares_spec",
+            "long_lead_spec",
+        }
 
+        raw_rows_iter = ws_raw.iter_rows(min_row=header_row_idx + 1, values_only=True)
         for r_idx, row in enumerate(ws.iter_rows(min_row=header_row_idx + 1, values_only=True), start=header_row_idx + 1):
-            if all(cell is None or str(cell).strip() == "" for cell in row):
+            raw_row = next(raw_rows_iter, ())
+            if all(cell is None or str(cell).strip() == "" for cell in row) and all(
+                cell is None or str(cell).strip() == "" for cell in raw_row
+            ):
                 continue
             if r_idx == header_row_idx + 1 and _is_hints_row(row, col_map):
                 continue
 
             raw_dict: dict[str, Any] = {}
             for key, c_idx in col_map.items():
-                raw_dict[key] = row[c_idx] if c_idx < len(row) else None
+                val = row[c_idx] if c_idx < len(row) else None
+                if key in text_fields and c_idx < len(raw_row):
+                    rv = raw_row[c_idx]
+                    if isinstance(rv, str) and rv:
+                        rv_stripped = rv.lstrip()
+                        if rv[0] in ("\t", "\r") or (rv_stripped and rv_stripped[0] in _FORMULA_PREFIXES):
+                            val = rv
+                raw_dict[key] = val
 
             row_label = str(raw_dict.get("project_code") or raw_dict.get("name") or f"row {r_idx}")
             try:
@@ -604,6 +778,7 @@ def parse_and_validate_excel_rows(input_xlsx: Path) -> list[BenchmarkRowInput]:
         return parsed_rows
     finally:
         wb.close()
+        wb_raw.close()
 
 
 def merge_benchmark_rows(
@@ -761,12 +936,646 @@ def export_sharepoint_csv(
     return {"exported_count": len(projects), "output_csv": str(output_csv)}
 
 
+# ==============================================================================
+# Anonymized 15-Project Synthetic Benchmark Pack (3 per canonical typology)
+# Zero real client names, zero personal names — safe for Git, Colab & UAT.
+# ==============================================================================
+
+ANONYMIZED_15_PROJECTS: list[dict[str, Any]] = [
+    # --- high_rise_commercial (3: small / medium / large) ---
+    {
+        "project_code": "SYN-COM-2023-01",
+        "name": "Jakarta CBD Office Tower A (Synthetic)",
+        "location": "South Jakarta, Indonesia",
+        "project_type": "high_rise_commercial",
+        "completion_year": 2023,
+        "gfa_sqm": 34000,
+        "floors_above": 22,
+        "basements": 2,
+        "structural_system": "RC Shear Core + Conventional RC Beam-Slab",
+        "facade_system": "Semi-Unitized Low-E Curtain Wall",
+        "actual_duration_months": 20,
+        "unit_cost_usd_per_sqm": 760.0,
+        "cost_distribution_pct": {"structure": 39.0, "mep": 29.0, "temporary_works": 9.5, "equipment": 11.0, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.27], "superstructure": [0.19, 0.71], "facade": [0.40, 0.85], "finishing": [0.50, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 34000, "sqm_per_passenger_hoist": 34000, "sqm_per_concrete_pump": 34000, "excavators_per_20k_sqm": 1.18, "mobile_cranes_base": 1},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 40.6, "csa_share_pct": 66.7, "mep_share_pct": 33.3, "trade_shares_pct": {"formwork": 25.0, "rebar": 21.0, "concrete": 13.0, "mep": 28.0, "steel": 13.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Luffing Jib Tower Crane", "category": "Heavy Plant", "lead_weeks": 10, "required_on_site_month": 3},
+            {"item": "Unitized Curtain Wall Mockup", "category": "Facade Package", "lead_weeks": 20, "required_on_site_month": 9},
+            {"item": "20kV Switchgear & Transformers", "category": "MEP Electrical", "lead_weeks": 24, "required_on_site_month": 12},
+        ],
+    },
+    {
+        "project_code": "SYN-COM-2024-02",
+        "name": "Central Jakarta Grade-A Office B (Synthetic)",
+        "location": "Central Jakarta, Indonesia",
+        "project_type": "high_rise_commercial",
+        "completion_year": 2024,
+        "gfa_sqm": 62000,
+        "floors_above": 32,
+        "basements": 3,
+        "structural_system": "RC Core Wall + Post-Tensioned Flat Slab",
+        "facade_system": "Unitized Double-Glazed Low-E Curtain Wall",
+        "actual_duration_months": 24,
+        "unit_cost_usd_per_sqm": 788.0,
+        "cost_distribution_pct": {"structure": 38.5, "mep": 29.5, "temporary_works": 9.5, "equipment": 11.0, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.28], "superstructure": [0.20, 0.72], "facade": [0.42, 0.86], "finishing": [0.52, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 31000, "sqm_per_passenger_hoist": 31000, "sqm_per_concrete_pump": 31000, "excavators_per_20k_sqm": 0.97, "mobile_cranes_base": 1},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 39.7, "csa_share_pct": 66.0, "mep_share_pct": 34.0, "trade_shares_pct": {"formwork": 25.0, "rebar": 21.0, "concrete": 13.0, "mep": 28.0, "steel": 13.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Luffing Jib Tower Cranes (2x)", "category": "Heavy Plant", "lead_weeks": 10, "required_on_site_month": 3},
+            {"item": "Unitized Low-E Curtain Wall", "category": "Facade Package", "lead_weeks": 22, "required_on_site_month": 10},
+            {"item": "Centrifugal Chillers (3x)", "category": "MEP HVAC", "lead_weeks": 24, "required_on_site_month": 14},
+            {"item": "High-Speed Passenger Elevators", "category": "Vertical Transport", "lead_weeks": 28, "required_on_site_month": 15},
+        ],
+    },
+    {
+        "project_code": "SYN-COM-2025-03",
+        "name": "Surabaya Corporate Plaza Tower C (Synthetic)",
+        "location": "Surabaya, East Java",
+        "project_type": "high_rise_commercial",
+        "completion_year": 2025,
+        "gfa_sqm": 98000,
+        "floors_above": 42,
+        "basements": 4,
+        "structural_system": "RC Core Wall + Outrigger Belt Truss + Composite Frame",
+        "facade_system": "Unitized Curtain Wall + Aluminum Sun Louvers",
+        "actual_duration_months": 30,
+        "unit_cost_usd_per_sqm": 835.0,
+        "cost_distribution_pct": {"structure": 38.0, "mep": 30.0, "temporary_works": 10.0, "equipment": 10.5, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.29], "superstructure": [0.21, 0.73], "facade": [0.43, 0.87], "finishing": [0.53, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 32666.7, "sqm_per_passenger_hoist": 32666.7, "sqm_per_concrete_pump": 32666.7, "excavators_per_20k_sqm": 1.02, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 38.8, "csa_share_pct": 65.0, "mep_share_pct": 35.0, "trade_shares_pct": {"formwork": 24.0, "rebar": 21.0, "concrete": 13.0, "mep": 29.0, "steel": 13.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "High-Capacity Luffing Cranes (3x)", "category": "Heavy Plant", "lead_weeks": 12, "required_on_site_month": 3},
+            {"item": "Outrigger Structural Steel", "category": "Structural Steel", "lead_weeks": 18, "required_on_site_month": 11},
+            {"item": "Destination-Control Elevators", "category": "Vertical Transport", "lead_weeks": 30, "required_on_site_month": 18},
+        ],
+    },
+    # --- mixed_use (3: small / medium / large) ---
+    {
+        "project_code": "SYN-MIX-2022-04",
+        "name": "Bandung Retail Podium & Office D (Synthetic)",
+        "location": "Bandung, West Java",
+        "project_type": "mixed_use",
+        "completion_year": 2022,
+        "gfa_sqm": 42000,
+        "floors_above": 18,
+        "basements": 2,
+        "structural_system": "RC Frame + Transfer Girder Podium",
+        "facade_system": "Curtain Wall + Retail Storefront Glazing",
+        "actual_duration_months": 21,
+        "unit_cost_usd_per_sqm": 775.0,
+        "cost_distribution_pct": {"structure": 37.5, "mep": 30.5, "temporary_works": 10.0, "equipment": 10.5, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.29], "superstructure": [0.21, 0.72], "facade": [0.43, 0.86], "finishing": [0.52, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 21000, "sqm_per_passenger_hoist": 21000, "sqm_per_concrete_pump": 21000, "excavators_per_20k_sqm": 0.95, "mobile_cranes_base": 1},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 40.5, "csa_share_pct": 65.0, "mep_share_pct": 35.0, "trade_shares_pct": {"formwork": 24.0, "rebar": 20.0, "concrete": 13.0, "mep": 29.0, "steel": 14.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Transfer Girder Rebar & Couplers", "category": "Structure", "lead_weeks": 10, "required_on_site_month": 5},
+            {"item": "Escalator & Retail Lift Package", "category": "Vertical Transport", "lead_weeks": 24, "required_on_site_month": 12},
+            {"item": "Main LV/MV Switchboards", "category": "MEP Electrical", "lead_weeks": 22, "required_on_site_month": 12},
+        ],
+    },
+    {
+        "project_code": "SYN-MIX-2023-05",
+        "name": "Jakarta Integrated Transit Hub E (Synthetic)",
+        "location": "West Jakarta, Indonesia",
+        "project_type": "mixed_use",
+        "completion_year": 2023,
+        "gfa_sqm": 78000,
+        "floors_above": 34,
+        "basements": 3,
+        "structural_system": "Top-Down Diaphragm Wall + RC Core & Composite Columns",
+        "facade_system": "Unitized Curtain Wall + Retail Spider Glazing",
+        "actual_duration_months": 27,
+        "unit_cost_usd_per_sqm": 812.0,
+        "cost_distribution_pct": {"structure": 37.0, "mep": 31.0, "temporary_works": 10.0, "equipment": 10.5, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.30], "superstructure": [0.22, 0.74], "facade": [0.44, 0.87], "finishing": [0.54, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 26000, "sqm_per_passenger_hoist": 26000, "sqm_per_concrete_pump": 26000, "excavators_per_20k_sqm": 1.03, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 39.2, "csa_share_pct": 64.5, "mep_share_pct": 35.5, "trade_shares_pct": {"formwork": 24.0, "rebar": 20.0, "concrete": 13.0, "mep": 29.0, "steel": 14.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Podium & Tower Curtain Wall", "category": "Facade Package", "lead_weeks": 24, "required_on_site_month": 12},
+            {"item": "Emergency Diesel Generators (3x)", "category": "MEP Electrical", "lead_weeks": 28, "required_on_site_month": 16},
+            {"item": "Central Chiller Plant & Pumps", "category": "MEP HVAC", "lead_weeks": 24, "required_on_site_month": 15},
+        ],
+    },
+    {
+        "project_code": "SYN-MIX-2025-06",
+        "name": "South Tangerang Mixed-Use Complex F (Synthetic)",
+        "location": "BSD City, Banten",
+        "project_type": "mixed_use",
+        "completion_year": 2025,
+        "gfa_sqm": 120000,
+        "floors_above": 40,
+        "basements": 4,
+        "structural_system": "Top-Down Basement + Dual RC Core + PT Slab",
+        "facade_system": "Unitized Glazing + Perforated Metal Fin Podium",
+        "actual_duration_months": 33,
+        "unit_cost_usd_per_sqm": 852.0,
+        "cost_distribution_pct": {"structure": 36.5, "mep": 31.5, "temporary_works": 10.5, "equipment": 10.0, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.31], "superstructure": [0.22, 0.74], "facade": [0.44, 0.88], "finishing": [0.55, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 30000, "sqm_per_passenger_hoist": 30000, "sqm_per_concrete_pump": 30000, "excavators_per_20k_sqm": 1.0, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 38.0, "csa_share_pct": 64.0, "mep_share_pct": 36.0, "trade_shares_pct": {"formwork": 23.0, "rebar": 20.0, "concrete": 13.0, "mep": 30.0, "steel": 14.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Top-Down Kingpost Steel Columns", "category": "Structure", "lead_weeks": 14, "required_on_site_month": 4},
+            {"item": "High-Rise Elevator Bank (18 units)", "category": "Vertical Transport", "lead_weeks": 30, "required_on_site_month": 19},
+            {"item": "20kV Ring Main Unit & Busduct", "category": "MEP Electrical", "lead_weeks": 26, "required_on_site_month": 18},
+        ],
+    },
+    # --- residential (3: small / medium / large) ---
+    {
+        "project_code": "SYN-RES-2022-07",
+        "name": "Bekasi Mid-Rise Apartment G (Synthetic)",
+        "location": "Bekasi, West Java",
+        "project_type": "residential",
+        "completion_year": 2022,
+        "gfa_sqm": 28000,
+        "floors_above": 18,
+        "basements": 1,
+        "structural_system": "Aluminum System Formwork RC Shear Wall",
+        "facade_system": "Precast Spandrel + Aluminum Windows",
+        "actual_duration_months": 17,
+        "unit_cost_usd_per_sqm": 655.0,
+        "cost_distribution_pct": {"structure": 40.5, "mep": 25.5, "temporary_works": 9.5, "equipment": 11.5, "preliminary_overheads": 13.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.24], "superstructure": [0.19, 0.69], "facade": [0.38, 0.83], "finishing": [0.46, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 28000, "sqm_per_passenger_hoist": 28000, "sqm_per_concrete_pump": 28000, "excavators_per_20k_sqm": 1.43, "mobile_cranes_base": 1},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 42.9, "csa_share_pct": 70.0, "mep_share_pct": 30.0, "trade_shares_pct": {"formwork": 27.0, "rebar": 22.0, "concrete": 14.0, "mep": 26.0, "steel": 11.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Aluminum Formwork Set (1 Tower)", "category": "Temporary Works", "lead_weeks": 11, "required_on_site_month": 3},
+            {"item": "Residential Passenger Elevators", "category": "Vertical Transport", "lead_weeks": 22, "required_on_site_month": 10},
+            {"item": "Sanitary & VRV Fit-Out Package", "category": "MEP Fit-Out", "lead_weeks": 16, "required_on_site_month": 10},
+        ],
+    },
+    {
+        "project_code": "SYN-RES-2024-08",
+        "name": "Tangerang Twin Residential Towers H (Synthetic)",
+        "location": "Tangerang, Banten",
+        "project_type": "residential",
+        "completion_year": 2024,
+        "gfa_sqm": 56000,
+        "floors_above": 28,
+        "basements": 2,
+        "structural_system": "Aluminum System Formwork RC Shear Wall + Precast Panels",
+        "facade_system": "Precast Architectural Concrete + Sliding Glazing",
+        "actual_duration_months": 22,
+        "unit_cost_usd_per_sqm": 690.0,
+        "cost_distribution_pct": {"structure": 40.0, "mep": 26.0, "temporary_works": 9.5, "equipment": 11.5, "preliminary_overheads": 13.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.25], "superstructure": [0.20, 0.70], "facade": [0.38, 0.84], "finishing": [0.46, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 28000, "sqm_per_passenger_hoist": 28000, "sqm_per_concrete_pump": 28000, "excavators_per_20k_sqm": 0.71, "mobile_cranes_base": 1},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 41.4, "csa_share_pct": 69.8, "mep_share_pct": 30.2, "trade_shares_pct": {"formwork": 27.0, "rebar": 22.0, "concrete": 14.0, "mep": 26.0, "steel": 11.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Aluminum Formwork Sets (2 Towers)", "category": "Temporary Works", "lead_weeks": 12, "required_on_site_month": 4},
+            {"item": "Passenger & Service Elevators", "category": "Vertical Transport", "lead_weeks": 24, "required_on_site_month": 13},
+            {"item": "Multi-Split AC & Booster Pumps", "category": "MEP Fit-Out", "lead_weeks": 16, "required_on_site_month": 12},
+        ],
+    },
+    {
+        "project_code": "SYN-RES-2025-09",
+        "name": "East Jakarta High-Rise Residences I (Synthetic)",
+        "location": "East Jakarta, Indonesia",
+        "project_type": "residential",
+        "completion_year": 2025,
+        "gfa_sqm": 92000,
+        "floors_above": 36,
+        "basements": 3,
+        "structural_system": "RC Shear Wall + Semi-Precast Slab + Jumpform Core",
+        "facade_system": "Window Wall + Precast Architectural Fin",
+        "actual_duration_months": 28,
+        "unit_cost_usd_per_sqm": 725.0,
+        "cost_distribution_pct": {"structure": 39.5, "mep": 26.5, "temporary_works": 9.5, "equipment": 11.5, "preliminary_overheads": 13.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.26], "superstructure": [0.21, 0.72], "facade": [0.40, 0.85], "finishing": [0.48, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 30666.7, "sqm_per_passenger_hoist": 30666.7, "sqm_per_concrete_pump": 30666.7, "excavators_per_20k_sqm": 0.65, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 39.8, "csa_share_pct": 68.5, "mep_share_pct": 31.5, "trade_shares_pct": {"formwork": 26.0, "rebar": 22.0, "concrete": 14.0, "mep": 27.0, "steel": 11.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Precast Hollow-Core Slab Supply", "category": "Structure", "lead_weeks": 14, "required_on_site_month": 7},
+            {"item": "Tower Elevator Packages (12 units)", "category": "Vertical Transport", "lead_weeks": 26, "required_on_site_month": 16},
+            {"item": "Fire Pump & Hydrant System", "category": "MEP Fire", "lead_weeks": 20, "required_on_site_month": 15},
+        ],
+    },
+    # --- industrial_factory (3: small / medium / large) ---
+    {
+        "project_code": "SYN-IND-2023-10",
+        "name": "Karawang Logistics Warehouse J (Synthetic)",
+        "location": "Karawang, West Java",
+        "project_type": "industrial_factory",
+        "completion_year": 2023,
+        "gfa_sqm": 22000,
+        "floors_above": 1,
+        "basements": 0,
+        "structural_system": "Spun Piles + PEB Steel Portal Frame + Jointless Slab",
+        "facade_system": "Insulated Metal Cladding + Dock Levelers",
+        "actual_duration_months": 12,
+        "unit_cost_usd_per_sqm": 545.0,
+        "cost_distribution_pct": {"structure": 36.0, "mep": 32.0, "temporary_works": 8.0, "equipment": 12.0, "preliminary_overheads": 12.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.25], "superstructure": [0.18, 0.62], "facade": [0.40, 0.78], "finishing": [0.50, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 22000, "sqm_per_passenger_hoist": 22000, "sqm_per_concrete_pump": 22000, "excavators_per_20k_sqm": 1.82, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 45.5, "csa_share_pct": 60.0, "mep_share_pct": 40.0, "trade_shares_pct": {"formwork": 16.0, "rebar": 15.0, "concrete": 15.0, "mep": 32.0, "steel": 22.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "PEB Structural Steel Portal Frame", "category": "Structural Steel", "lead_weeks": 12, "required_on_site_month": 3},
+            {"item": "Dock Levelers & Sectional Doors", "category": "Architectural", "lead_weeks": 14, "required_on_site_month": 7},
+            {"item": "ESFR Sprinkler & Fire Pump", "category": "MEP Fire", "lead_weeks": 18, "required_on_site_month": 8},
+        ],
+    },
+    {
+        "project_code": "SYN-IND-2024-11",
+        "name": "Cikarang Precision Assembly Plant K (Synthetic)",
+        "location": "GIIC Cikarang, West Java",
+        "project_type": "industrial_factory",
+        "completion_year": 2024,
+        "gfa_sqm": 50000,
+        "floors_above": 2,
+        "basements": 0,
+        "structural_system": "Spun Piles + Long-Span Steel Truss + Superflat Slab",
+        "facade_system": "PIR Sandwich Metal Cladding + Louvers",
+        "actual_duration_months": 16,
+        "unit_cost_usd_per_sqm": 625.0,
+        "cost_distribution_pct": {"structure": 35.0, "mep": 34.0, "temporary_works": 8.0, "equipment": 11.5, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.25], "superstructure": [0.18, 0.62], "facade": [0.40, 0.78], "finishing": [0.50, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 50000, "sqm_per_passenger_hoist": 50000, "sqm_per_concrete_pump": 25000, "excavators_per_20k_sqm": 1.2, "mobile_cranes_base": 3},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 44.0, "csa_share_pct": 58.0, "mep_share_pct": 42.0, "trade_shares_pct": {"formwork": 16.0, "rebar": 15.0, "concrete": 15.0, "mep": 32.0, "steel": 22.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Long-Span Steel Trusses", "category": "Structural Steel", "lead_weeks": 14, "required_on_site_month": 4},
+            {"item": "Overhead Gantry Cranes (20T)", "category": "Process Plant", "lead_weeks": 20, "required_on_site_month": 10},
+            {"item": "20kV Substation & Busbar Trunking", "category": "MEP Electrical", "lead_weeks": 24, "required_on_site_month": 9},
+        ],
+    },
+    {
+        "project_code": "SYN-IND-2025-12",
+        "name": "Semarang Automated Manufacturing Hub L (Synthetic)",
+        "location": "Kendal Industrial Park, Central Java",
+        "project_type": "industrial_factory",
+        "completion_year": 2025,
+        "gfa_sqm": 86000,
+        "floors_above": 2,
+        "basements": 0,
+        "structural_system": "Bored Piles + Heavy Steel Truss + Cleanroom Mezzanine",
+        "facade_system": "Insulated Acoustic Panel + Cleanroom Cladding",
+        "actual_duration_months": 21,
+        "unit_cost_usd_per_sqm": 695.0,
+        "cost_distribution_pct": {"structure": 34.0, "mep": 36.0, "temporary_works": 7.5, "equipment": 11.0, "preliminary_overheads": 11.5},
+        "phase_windows_norm": {"substructure": [0.0, 0.24], "superstructure": [0.18, 0.60], "facade": [0.38, 0.77], "finishing": [0.48, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 43000, "sqm_per_passenger_hoist": 43000, "sqm_per_concrete_pump": 28666.7, "excavators_per_20k_sqm": 1.16, "mobile_cranes_base": 4},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 42.5, "csa_share_pct": 56.0, "mep_share_pct": 44.0, "trade_shares_pct": {"formwork": 15.0, "rebar": 15.0, "concrete": 15.0, "mep": 34.0, "steel": 21.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Cleanroom AHU & Exhaust Scrubbers", "category": "MEP Process", "lead_weeks": 22, "required_on_site_month": 10},
+            {"item": "Industrial Chiller & Cooling Towers", "category": "MEP HVAC", "lead_weeks": 24, "required_on_site_month": 12},
+            {"item": "Automated AS/RS Floor Rail System", "category": "Process Plant", "lead_weeks": 26, "required_on_site_month": 13},
+        ],
+    },
+    # --- infrastructure (3: small / medium / large) ---
+    {
+        "project_code": "SYN-INF-2023-13",
+        "name": "Cibitung Edge Data Center 12MW M (Synthetic)",
+        "location": "Cibitung, West Java",
+        "project_type": "infrastructure",
+        "completion_year": 2023,
+        "gfa_sqm": 18000,
+        "floors_above": 3,
+        "basements": 0,
+        "structural_system": "Heavy RC Frame (15 kN/m2) + Steel Roof Plant Deck",
+        "facade_system": "Precast Concrete Insulated Panels",
+        "actual_duration_months": 15,
+        "unit_cost_usd_per_sqm": 1140.0,
+        "cost_distribution_pct": {"structure": 27.5, "mep": 50.5, "temporary_works": 6.5, "equipment": 7.5, "preliminary_overheads": 8.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.24], "superstructure": [0.18, 0.58], "facade": [0.38, 0.74], "finishing": [0.42, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 18000, "sqm_per_passenger_hoist": 18000, "sqm_per_concrete_pump": 18000, "excavators_per_20k_sqm": 2.22, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 66.7, "csa_share_pct": 46.7, "mep_share_pct": 53.3, "trade_shares_pct": {"formwork": 16.0, "rebar": 15.0, "concrete": 11.0, "mep": 46.0, "steel": 12.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "Backup Diesel Generators (N+1)", "category": "MEP Critical Power", "lead_weeks": 32, "required_on_site_month": 8},
+            {"item": "UPS Skids & Battery Banks", "category": "MEP Critical Power", "lead_weeks": 28, "required_on_site_month": 9},
+            {"item": "Air-Cooled Chillers & CRAH Units", "category": "MEP Cooling", "lead_weeks": 24, "required_on_site_month": 9},
+        ],
+    },
+    {
+        "project_code": "SYN-INF-2024-14",
+        "name": "Bekasi Tier-III Data Center 24MW N (Synthetic)",
+        "location": "Bekasi Industrial Park, West Java",
+        "project_type": "infrastructure",
+        "completion_year": 2024,
+        "gfa_sqm": 36000,
+        "floors_above": 4,
+        "basements": 1,
+        "structural_system": "Heavy RC Frame + Seismic Base Isolation",
+        "facade_system": "Precast Blast-Resistant Insulated Panels",
+        "actual_duration_months": 19,
+        "unit_cost_usd_per_sqm": 1185.0,
+        "cost_distribution_pct": {"structure": 27.0, "mep": 51.0, "temporary_works": 6.5, "equipment": 7.5, "preliminary_overheads": 8.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.24], "superstructure": [0.18, 0.58], "facade": [0.38, 0.74], "finishing": [0.42, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 36000, "sqm_per_passenger_hoist": 36000, "sqm_per_concrete_pump": 18000, "excavators_per_20k_sqm": 1.11, "mobile_cranes_base": 2},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 64.4, "csa_share_pct": 46.1, "mep_share_pct": 53.9, "trade_shares_pct": {"formwork": 16.0, "rebar": 15.0, "concrete": 11.0, "mep": 46.0, "steel": 12.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "2.5 MVA Diesel Generators (N+1)", "category": "MEP Critical Power", "lead_weeks": 36, "required_on_site_month": 9},
+            {"item": "150kV/20kV GIS Substation", "category": "MEP Critical Power", "lead_weeks": 32, "required_on_site_month": 10},
+            {"item": "Free-Cooling Chillers & CRAH", "category": "MEP Cooling", "lead_weeks": 26, "required_on_site_month": 10},
+        ],
+    },
+    {
+        "project_code": "SYN-INF-2025-15",
+        "name": "Batam Hyperscale Campus 48MW O (Synthetic)",
+        "location": "Batam, Riau Islands",
+        "project_type": "infrastructure",
+        "completion_year": 2025,
+        "gfa_sqm": 64000,
+        "floors_above": 5,
+        "basements": 1,
+        "structural_system": "Precast RC Frame + Heavy Steel Gantry Roof",
+        "facade_system": "Acoustic Precast + Security Louver Wall",
+        "actual_duration_months": 24,
+        "unit_cost_usd_per_sqm": 1245.0,
+        "cost_distribution_pct": {"structure": 26.5, "mep": 52.0, "temporary_works": 6.5, "equipment": 7.0, "preliminary_overheads": 8.0},
+        "phase_windows_norm": {"substructure": [0.0, 0.23], "superstructure": [0.17, 0.57], "facade": [0.36, 0.72], "finishing": [0.40, 1.0]},
+        "equipment_ratios": {"sqm_per_tower_crane": 32000, "sqm_per_passenger_hoist": 32000, "sqm_per_concrete_pump": 21333.3, "excavators_per_20k_sqm": 0.94, "mobile_cranes_base": 3},
+        "manpower_benchmarks": {"peak_workers_per_10k_sqm": 62.5, "csa_share_pct": 45.0, "mep_share_pct": 55.0, "trade_shares_pct": {"formwork": 15.0, "rebar": 14.0, "concrete": 11.0, "mep": 48.0, "steel": 12.0}},
+        "procurement_lead_times_weeks": [
+            {"item": "DRUPS Critical Power Modules", "category": "MEP Critical Power", "lead_weeks": 38, "required_on_site_month": 11},
+            {"item": "150kV Main Substation Transformers", "category": "MEP Critical Power", "lead_weeks": 36, "required_on_site_month": 12},
+            {"item": "Liquid Cooling CDU & Chiller Plant", "category": "MEP Cooling", "lead_weeks": 28, "required_on_site_month": 13},
+        ],
+    },
+]
+
+
+def _write_benchmark_workbook(
+    output_xlsx: Path,
+    projects: list[dict[str, Any]],
+    *,
+    banner_title: str,
+    include_typology_summary: bool = False,
+) -> Path:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Benchmarks"
+    ws.views.sheetView[0].showGridLines = True
+
+    navy_fill = PatternFill(start_color="0F2744", end_color="0F2744", fill_type="solid")
+    teal_fill = PatternFill(start_color="0D9488", end_color="0D9488", fill_type="solid")
+    sub_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    thin_side = Side(style="thin", color="CBD5E1")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    last_col_letter = get_column_letter(len(TEMPLATE_COLUMNS))
+    ws.merge_cells(f"A1:{last_col_letter}1")
+    title_cell = ws["A1"]
+    title_cell.value = banner_title
+    title_cell.font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+    title_cell.fill = navy_fill
+    title_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 28
+
+    ws.row_dimensions[2].height = 30
+    ws.row_dimensions[3].height = 32
+    for idx, (_key, header, hint, width) in enumerate(TEMPLATE_COLUMNS, start=1):
+        col_letter = get_column_letter(idx)
+        ws.column_dimensions[col_letter].width = width
+
+        h_cell = ws.cell(row=2, column=idx, value=header)
+        h_cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        h_cell.fill = teal_fill if idx >= 26 else navy_fill
+        h_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        h_cell.border = cell_border
+
+        n_cell = ws.cell(row=3, column=idx, value=hint)
+        n_cell.font = Font(name="Calibri", size=9, italic=True, color="334155")
+        n_cell.fill = sub_fill
+        n_cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        n_cell.border = cell_border
+
+    for r_offset, proj in enumerate(projects):
+        row_num = 4 + r_offset
+        row_values = _project_to_template_row(proj)
+        ws.row_dimensions[row_num].height = 22
+        for c_idx, val in enumerate(row_values, start=1):
+            cell = ws.cell(row=row_num, column=c_idx, value=val)
+            cell.font = Font(name="Calibri", size=10, color="0F172A")
+            cell.border = cell_border
+            if r_offset % 2 == 1:
+                cell.fill = zebra_fill
+            if c_idx in {6, 14}:
+                cell.number_format = "#,##0"
+            elif c_idx in {10, 21, 22, 23, 24, 25}:
+                cell.number_format = "#,##0.0"
+
+    ws.freeze_panes = "C4"
+
+    type_formula = '"' + ",".join(CANONICAL_BUILDING_TYPES) + '"'
+    dv_type = DataValidation(type="list", formula1=type_formula, allow_blank=False)
+    dv_type.errorTitle = "Invalid Building Type"
+    dv_type.error = f"Select one of: {', '.join(CANONICAL_BUILDING_TYPES)}"
+    ws.add_data_validation(dv_type)
+    dv_type.add("C4:C200")
+
+    dv_year = DataValidation(type="whole", operator="between", formula1="2000", formula2="2040")
+    dv_year.errorTitle = "Invalid Year"
+    dv_year.error = "Enter a 4-digit completion year between 2000 and 2040."
+    ws.add_data_validation(dv_year)
+    dv_year.add("E4:E200")
+
+    dv_gfa = DataValidation(type="decimal", operator="greaterThan", formula1="0")
+    dv_gfa.errorTitle = "Invalid GFA"
+    dv_gfa.error = "GFA (m2) must be greater than 0."
+    ws.add_data_validation(dv_gfa)
+    dv_gfa.add("F4:F200")
+
+    dv_dur = DataValidation(type="whole", operator="greaterThanOrEqual", formula1="3")
+    dv_dur.errorTitle = "Invalid Duration"
+    dv_dur.error = "Actual duration must be at least 3 months."
+    ws.add_data_validation(dv_dur)
+    dv_dur.add("I4:I200")
+
+    dv_cost = DataValidation(type="decimal", operator="greaterThan", formula1="0")
+    dv_cost.errorTitle = "Invalid Unit Cost"
+    dv_cost.error = "Unit Cost (USD/m2) must be greater than 0."
+    ws.add_data_validation(dv_cost)
+    dv_cost.add("J4:J200")
+
+    if include_typology_summary:
+        ws_sum = wb.create_sheet("Typology Summary & QA")
+        sum_headers = [
+            "Building Type",
+            "Count",
+            "Min GFA (m2)",
+            "Max GFA (m2)",
+            "Min Duration (mo)",
+            "Max Duration (mo)",
+            "Min Unit Cost (USD/m2)",
+            "Max Unit Cost (USD/m2)",
+            "Target Coverage",
+        ]
+        ws_sum.merge_cells("A1:I1")
+        s_title = ws_sum["A1"]
+        s_title.value = "ANONYMIZED 15-PROJECT BENCHMARK PACK — TYPOLOGY COVERAGE & QA SUMMARY"
+        s_title.font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        s_title.fill = navy_fill
+        s_title.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_sum.row_dimensions[1].height = 26
+        ws_sum.row_dimensions[2].height = 24
+        widths = [24, 10, 15, 15, 18, 18, 22, 22, 18]
+        for idx, (hdr, w) in enumerate(zip(sum_headers, widths), start=1):
+            ws_sum.column_dimensions[get_column_letter(idx)].width = w
+            c = ws_sum.cell(row=2, column=idx, value=hdr)
+            c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+            c.fill = teal_fill
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = cell_border
+
+        for r_idx, btype in enumerate(CANONICAL_BUILDING_TYPES, start=3):
+            bucket = [p for p in projects if p.get("project_type") == btype]
+            gfas = [float(p["gfa_sqm"]) for p in bucket]
+            durs = [int(p["actual_duration_months"]) for p in bucket]
+            costs = [float(p["unit_cost_usd_per_sqm"]) for p in bucket]
+            row_vals = [
+                btype,
+                len(bucket),
+                min(gfas) if gfas else 0,
+                max(gfas) if gfas else 0,
+                min(durs) if durs else 0,
+                max(durs) if durs else 0,
+                min(costs) if costs else 0,
+                max(costs) if costs else 0,
+                "READY (>=3)" if len(bucket) >= 3 else "ADD MORE",
+            ]
+            for c_idx, v in enumerate(row_vals, start=1):
+                cell = ws_sum.cell(row=r_idx, column=c_idx, value=v)
+                cell.border = cell_border
+                cell.font = Font(name="Calibri", size=10, color="0F172A")
+                if c_idx in {3, 4}:
+                    cell.number_format = "#,##0"
+                elif c_idx in {7, 8}:
+                    cell.number_format = "#,##0.0"
+                if r_idx % 2 == 0:
+                    cell.fill = zebra_fill
+
+    ws_info = wb.create_sheet("Instructions & Reference")
+    info_rows = [
+        ("PLANIE Benchmark Import Guide", ""),
+        ("Data Classification", "SYNTHETIC / ANONYMIZED TEMPLATE — Replace values with anonymized completed Shimizu Indonesia project records before production calibration. Do NOT include client names or personal contact details."),
+        ("Required Columns (*)", "Project Code, Project Name, Building Type, Location, Completion Year, GFA (m2), Actual Duration (Months), Unit Cost (USD/m2), Structural System, Peak CSA Workers, Peak MEP Workers, plus Tower Cranes OR Sqm per Tower Crane."),
+        ("Optional Full-Provenance Columns (Cols Z-AB)", "Phase Windows (e.g. 0.00-0.28;0.20-0.72;0.42-0.86;0.52-1.00), Trade Shares % (Formwork,Rebar,Concrete,MEP,Steel summing to ~100%), and Long-Lead Packages (Item|Category|Weeks|Month; ...)."),
+        ("Formula Injection Guard", "Text fields starting with =, +, -, @, tab, or CR are rejected during validation."),
+        ("Building Type Codes", ", ".join(CANONICAL_BUILDING_TYPES)),
+        ("Deduplication Rule", "Rows matching an existing Project Code (case-insensitive) or Project Name update that record in-place instead of creating duplicates."),
+        ("Atomic Validation", "If any non-blank row fails validation, NO changes are written to historical_projects.json."),
+        ("Validate Command", "backend/.venv/bin/python backend/scripts/import_benchmarks.py --validate backend/data/shimizu_benchmarks_15_anonymized.xlsx"),
+        ("Generate 15-Pack Command", "backend/.venv/bin/python backend/scripts/import_benchmarks.py --generate-15-pack backend/data/shimizu_benchmarks_15_anonymized.xlsx"),
+        ("CLI Import Command", "backend/.venv/bin/python backend/scripts/import_benchmarks.py --import backend/data/shimizu_benchmarks_15_anonymized.xlsx"),
+        ("SharePoint CSV Command", "backend/.venv/bin/python backend/scripts/import_benchmarks.py --export-sharepoint-csv backend/data/sharepoint_benchmarks_export.csv"),
+    ]
+    ws_info.column_dimensions["A"].width = 34
+    ws_info.column_dimensions["B"].width = 100
+    for idx, (k, v) in enumerate(info_rows, start=1):
+        c1 = ws_info.cell(row=idx, column=1, value=k)
+        c2 = ws_info.cell(row=idx, column=2, value=v)
+        c1.font = Font(name="Calibri", size=10, bold=True, color="0F2744")
+        c2.font = Font(name="Calibri", size=10, color="1E293B")
+        c2.alignment = Alignment(wrap_text=True)
+
+    output_xlsx.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(output_xlsx)
+    return output_xlsx
+
+
+def generate_anonymized_15_workbook(output_xlsx: Path) -> Path:
+    """Create the anonymized 15-project Excel benchmark pack (3 projects per typology, zero defaults)."""
+    return _write_benchmark_workbook(
+        output_xlsx,
+        ANONYMIZED_15_PROJECTS,
+        banner_title="SHIMIZU CORPORATION INDONESIA — PLANIE ANONYMIZED 15-PROJECT BENCHMARK PACK (SYNTHETIC / D01 OPTION A)",
+        include_typology_summary=True,
+    )
+
+
+def validate_benchmark_workbook(input_xlsx: Path) -> dict[str, Any]:
+    """Validate an Excel benchmark workbook and simulate Top-3 match readiness across all 5 typologies."""
+    from backend.services.sharepoint_provider import SharePointDataProvider
+
+    parsed_rows = parse_and_validate_excel_rows(input_xlsx)
+    canonical_rows = [r.to_canonical_dict() for r in parsed_rows]
+
+    type_dist: dict[str, int] = {t: 0 for t in CANONICAL_BUILDING_TYPES}
+    complete_count = 0
+    warnings: list[str] = []
+    seen_codes: set[str] = set()
+    dup_codes: list[str] = []
+
+    for row in canonical_rows:
+        pt = str(row.get("project_type") or "")
+        type_dist[pt] = type_dist.get(pt, 0) + 1
+        if row.get("provenance_status") == "imported_complete":
+            complete_count += 1
+        code_k = str(row.get("project_code") or "").lower()
+        if code_k in seen_codes:
+            dup_codes.append(str(row.get("project_code")))
+        seen_codes.add(code_k)
+
+    if dup_codes:
+        warnings.append(f"Duplicate project codes detected (latest row wins on merge): {', '.join(dup_codes)}")
+    for btype, cnt in type_dist.items():
+        if cnt < 3:
+            warnings.append(f"Typology '{btype}' has {cnt} row(s); recommend >= 3 for strong Top-3 coverage.")
+
+    class _InMemProvider(SharePointDataProvider):
+        source = "workbook_validation"
+
+        def get_repository_metadata(self) -> dict[str, Any]:
+            return {"connector_mode": self.source}
+
+        def list_projects(self) -> list[dict[str, Any]]:
+            return canonical_rows
+
+    sim = _InMemProvider()
+    probe_queries = {
+        "high_rise_commercial": (62000.0, 24),
+        "mixed_use": (78000.0, 27),
+        "residential": (56000.0, 22),
+        "industrial_factory": (50000.0, 16),
+        "infrastructure": (36000.0, 19),
+    }
+
+    sim_results: dict[str, dict[str, Any]] = {}
+    all_above_70 = True
+    min_sim = 100.0
+    min_cov = 100.0
+    for btype, (q_gfa, q_dur) in probe_queries.items():
+        top3 = sim.match_benchmarks(btype, q_gfa, q_dur, top_k=3)
+        t_min_sim = min((float(m["similarity_pct"]) for m in top3), default=0.0)
+        t_min_cov = min((float(m["weight_coverage"]) for m in top3), default=0.0)
+        ok = len(top3) == 3 and t_min_sim >= 70.0 and t_min_cov >= 70.0
+        if not ok:
+            all_above_70 = False
+        min_sim = min(min_sim, t_min_sim)
+        min_cov = min(min_cov, t_min_cov)
+        sim_results[btype] = {
+            "top_3_codes": [m["project_code"] for m in top3],
+            "min_similarity_pct": round(t_min_sim, 1),
+            "min_weight_coverage": round(t_min_cov, 1),
+            "above_70_pct": ok,
+        }
+
+    return {
+        "valid": True,
+        "workbook": str(input_xlsx),
+        "row_count": len(canonical_rows),
+        "complete_provenance_count": complete_count,
+        "defaulted_provenance_count": len(canonical_rows) - complete_count,
+        "type_distribution": type_dist,
+        "warnings": warnings,
+        "min_similarity_pct": round(min_sim, 1),
+        "min_weight_coverage": round(min_cov, 1),
+        "all_typologies_above_70_pct": all_above_70,
+        "matching_simulation": sim_results,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="PLANIE Historical Benchmarks Excel Template Generator, Importer & SharePoint CSV Exporter"
+        description="PLANIE Historical Benchmarks Excel Template Generator, Validator, Importer & SharePoint CSV Exporter"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--generate-template", type=Path, metavar="OUTPUT_XLSX", help="Generate Excel benchmark template")
+    mode.add_argument("--generate-template", type=Path, metavar="OUTPUT_XLSX", help="Generate starter Excel benchmark template")
+    mode.add_argument("--generate-15-pack", type=Path, metavar="OUTPUT_XLSX", help="Generate anonymized 15-project Excel benchmark pack")
+    mode.add_argument("--validate", dest="validate_xlsx", type=Path, metavar="INPUT_XLSX", help="Validate Excel benchmark workbook & simulate Top-3 coverage")
     mode.add_argument("--import", dest="import_xlsx", type=Path, metavar="INPUT_XLSX", help="Validate & import Excel benchmarks")
     mode.add_argument("--export-sharepoint-csv", type=Path, metavar="OUTPUT_CSV", help="Export SharePoint-ready CSV")
     parser.add_argument(
@@ -781,6 +1590,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.generate_template:
             out = generate_template(args.generate_template, json_path=args.json_path)
             print(f"[OK] Generated benchmark Excel template: {out}")
+            return 0
+        if args.generate_15_pack:
+            out = generate_anonymized_15_workbook(args.generate_15_pack)
+            print(f"[OK] Generated anonymized 15-project benchmark workbook: {out}")
+            return 0
+        if args.validate_xlsx:
+            report = validate_benchmark_workbook(args.validate_xlsx)
+            print(f"[OK] Validation report: {json.dumps(report, indent=2)}")
             return 0
         if args.import_xlsx:
             summary = import_benchmarks_from_excel(args.import_xlsx, json_path=args.json_path)
@@ -798,3 +1615,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
