@@ -1,50 +1,187 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import json
 import logging
-from typing import Annotated
+import time
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+import httpx
 from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user
 from backend.config import settings
 from backend.database import get_db
-from backend.models import ChatMessage, ProjectRun, User
+from backend.models import AuditLog, ChatMessage, ProjectRun, User
 from backend.routers.projects_router import build_dashboard_response, ensure_project_access
 from backend.schemas import ChatHistoryResponse, ChatMessageItem, ChatRequest
 from backend.security import rate_limit
 from backend.services.ai_engine import (
     AiChatResult,
+    _build_local_llm_system_instruction,
+    _build_system_instruction,
     _deterministic_engineering_reply,
+    _extract_openai_chat_text,
+    _extract_token_usage,
+    _provider_candidate_order,
     build_citations,
     build_suggested_prompts,
     get_active_ai_provider,
+    get_ai_concurrency_semaphore,
+    get_model_name_for_provider,
+    is_ai_kill_switch_active,
     run_ai_chat,
     sanitize_context_for_role,
 )
+from backend.services.rbac_sanitizer import (
+    contains_commercial_content,
+    is_cost_restricted,
+    sanitize_citations,
+    sanitize_dashboard_payload,
+)
+from backend.services.wbs_checker import WBS_CHECK_TOOL_SCHEMA, dispatch_wbs_tool_call
 
 logger = logging.getLogger("planie.chat")
 router = APIRouter(prefix="/api/projects", tags=["chat"])
 
 
 def _is_commercial_chat_text(text: str) -> bool:
-    tl = text.lower()
-    return ("$" in text) or any(
-        kw in tl
-        for kw in ("preliminary cost", "unit_cost_usd_per_sqm", "total_cost_millions", "cost_module", "cash flow", "margin")
-    )
+    return contains_commercial_content(text)
 
 
-def _filter_cm_citations(cits: list[Any]) -> list[Any]:
-    return [
-        c
-        for c in cits
-        if isinstance(c, dict)
-        and c.get("id") != "P3"
-        and "$" not in str(c.get("label", ""))
-        and "$" not in str(c.get("detail", ""))
-    ]
+def _filter_cm_citations(cits: list[object]) -> list[dict[str, object]]:
+    return sanitize_citations(cits, role="cm")
+
+
+def _sse_format(event_type: str, payload: dict[str, Any]) -> str:
+    data = json.dumps({"type": event_type, **payload}, default=str)
+    return f"event: {event_type}\ndata: {data}\n\n"
+
+
+def _chunk_text_for_stream(text: str, chunk_size: int = 24) -> list[str]:
+    if not text:
+        return []
+    words = text.split(" ")
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for idx, word in enumerate(words):
+        piece = word if idx == 0 else " " + word
+        if buf and buf_len + len(piece) > chunk_size:
+            chunks.append("".join(buf))
+            buf = [piece]
+            buf_len = len(piece)
+        else:
+            buf.append(piece)
+            buf_len += len(piece)
+    if buf:
+        chunks.append("".join(buf))
+    return chunks
+
+
+async def _call_local_llm_async(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+    base = (settings.LOCAL_LLM_BASE_URL or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("LOCAL_LLM_BASE_URL is not configured.")
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    api_key = (settings.LOCAL_LLM_API_KEY or "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    body: dict[str, Any] = {
+        "model": (settings.LOCAL_LLM_MODEL or "qwen2.5:3b").strip(),
+        "messages": messages,
+        "temperature": 0.1,
+        "max_tokens": 512,
+        "options": {"num_ctx": int(settings.LLM_NUM_CTX or 4096)},
+    }
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+
+    timeout = float(settings.LLM_TIMEOUT_SECONDS or 30.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(url, headers=headers, json=body)
+        resp.raise_for_status()
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if "text/event-stream" in content_type:
+            parts: list[str] = []
+            for raw_line in resp.text.splitlines():
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                payload_str = line[5:].strip()
+                if not payload_str or payload_str == "[DONE]":
+                    continue
+                try:
+                    ev = json.loads(payload_str)
+                    delta = (((ev.get("choices") or [{}])[0]).get("delta") or {}).get("content")
+                    if isinstance(delta, str):
+                        parts.append(delta)
+                except Exception:
+                    continue
+            text = "".join(parts).strip()
+            if not text:
+                raise ValueError("Empty streaming response from Local LLM.")
+            return text, [], {}
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Malformed Local LLM response: expected JSON object.")
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("Malformed Local LLM response: missing choices.")
+        msg = choices[0].get("message") or {}
+        tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
+        usage = _extract_token_usage(data)
+        if isinstance(tool_calls, list) and tool_calls:
+            return "", tool_calls, usage
+        return _extract_openai_chat_text(data, "Local LLM"), [], usage
+
+
+async def _call_azure_async(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+    endpoint = (settings.AZURE_OPENAI_ENDPOINT or "").strip().rstrip("/")
+    deployment = (settings.AZURE_OPENAI_DEPLOYMENT or "").strip()
+    api_version = (settings.AZURE_OPENAI_API_VERSION or "2024-10-21").strip()
+    if not endpoint or not deployment or not settings.AZURE_OPENAI_API_KEY:
+        raise ValueError("Azure OpenAI settings are incomplete.")
+    url = f"{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+    body: dict[str, Any] = {
+        "messages": messages,
+        "temperature": 0.1,
+    }
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+    timeout = float(settings.LLM_TIMEOUT_SECONDS or 30.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(
+            url,
+            headers={"api-key": str(settings.AZURE_OPENAI_API_KEY)},
+            json=body,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Malformed Azure OpenAI response: expected JSON object.")
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("Malformed Azure OpenAI response: missing choices.")
+        msg = choices[0].get("message") or {}
+        tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
+        usage = _extract_token_usage(data)
+        if isinstance(tool_calls, list) and tool_calls:
+            return "", tool_calls, usage
+        return _extract_openai_chat_text(data, "Azure OpenAI"), [], usage
 
 
 @router.get("/{project_id}/chat", response_model=ChatHistoryResponse)
@@ -59,6 +196,9 @@ def get_project_chat_history(
     ensure_project_access(db, proj, current_user)
 
     dash = build_dashboard_response(proj, current_user)
+    sanitized_dash = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
     rows = (
         db.query(ChatMessage)
         .filter(ChatMessage.project_id == project_id)
@@ -66,8 +206,9 @@ def get_project_chat_history(
         .all()
     )
     items: list[ChatMessageItem] = []
+    restricted = is_cost_restricted(current_user.role, dash.active_mode)
     for r in rows:
-        if current_user.role == "cm" and _is_commercial_chat_text(r.content):
+        if restricted and contains_commercial_content(r.content):
             continue
         try:
             cits = json.loads(r.citations_json) if r.citations_json else []
@@ -75,8 +216,8 @@ def get_project_chat_history(
             cits = []
         if not isinstance(cits, list):
             cits = []
-        if current_user.role == "cm":
-            cits = _filter_cm_citations(cits)
+        if restricted:
+            cits = sanitize_citations(cits, role=current_user.role)
         items.append(
             ChatMessageItem(
                 id=r.id,
@@ -91,7 +232,7 @@ def get_project_chat_history(
 
     return ChatHistoryResponse(
         messages=items,
-        suggested_prompts=build_suggested_prompts(dash.model_dump(), current_user.role),
+        suggested_prompts=build_suggested_prompts(sanitized_dash, current_user.role),
         active_provider=get_active_ai_provider(),
     )
 
@@ -112,6 +253,9 @@ def send_project_chat_message(
     ensure_project_access(db, proj, current_user)
 
     dash = build_dashboard_response(proj, current_user, requested_mode=payload.active_mode)
+    sanitized_dash = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
 
     user_msg = ChatMessage(
         project_id=project_id,
@@ -125,7 +269,7 @@ def send_project_chat_message(
     try:
         result = run_ai_chat(
             message=payload.message.strip(),
-            project_context=dash.model_dump(),
+            project_context=sanitized_dash,
             user_role=current_user.role,
             active_mode=dash.active_mode,
             db=db,
@@ -136,7 +280,7 @@ def send_project_chat_message(
         err_cls = type(exc).__name__
         logger.warning("chat_router_emergency_fallback", extra={"error_class": err_cls})
         sanitized_ctx = sanitize_context_for_role(
-            dash.model_dump(),
+            sanitized_dash,
             user_role=current_user.role,
             active_mode=dash.active_mode,
         )
@@ -149,14 +293,22 @@ def send_project_chat_message(
             citations=cits,
             fallback_used=True,
             fallback_notice=f"Switched to Local Rule Engine ({err_cls}).",
+            model_name="deterministic-rule-engine",
+            tool_invoked=None,
+            token_usage={},
         )
+
+    final_citations = sanitize_citations(result.citations, role=current_user.role)
     bot_msg = ChatMessage(
         project_id=project_id,
         sender="assistant",
         content=result.text,
         provider_used=result.provider_used,
+        model_name=result.model_name or get_model_name_for_provider(result.provider_used),
+        tool_invoked=result.tool_invoked,
+        token_usage_json=json.dumps(result.token_usage or {}, default=str),
         latency_ms=result.latency_ms,
-        citations_json=json.dumps(result.citations, default=str),
+        citations_json=json.dumps(final_citations, default=str),
     )
     db.add(bot_msg)
     db.commit()
@@ -179,12 +331,241 @@ def send_project_chat_message(
             content=bot_msg.content,
             provider_used=bot_msg.provider_used,
             latency_ms=bot_msg.latency_ms,
-            citations=result.citations,
+            citations=final_citations,
             created_at=bot_msg.created_at,
         ),
         "provider_used": result.provider_used,
+        "model_name": bot_msg.model_name,
+        "tool_invoked": bot_msg.tool_invoked,
+        "token_usage": result.token_usage or {},
         "latency_ms": result.latency_ms,
-        "citations": result.citations,
+        "citations": final_citations,
         "fallback_used": result.fallback_used,
         "fallback_notice": result.fallback_notice,
     }
+
+
+@router.post(
+    "/{project_id}/chat/stream",
+    dependencies=[Depends(rate_limit("chat", lambda: settings.RATE_LIMIT_CHAT_PER_MINUTE))],
+)
+async def stream_project_chat_message(
+    project_id: str,
+    payload: ChatRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> StreamingResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    dash = build_dashboard_response(proj, current_user, requested_mode=payload.active_mode)
+    sanitized_dash = sanitize_dashboard_payload(
+        dash.model_dump(), role=current_user.role, active_mode=dash.active_mode
+    )
+    sanitized_ctx = sanitize_context_for_role(
+        sanitized_dash,
+        user_role=current_user.role,
+        active_mode=dash.active_mode,
+    )
+    final_citations = sanitize_citations(
+        build_citations(sanitized_ctx, user_role=current_user.role),
+        role=current_user.role,
+    )
+    restricted = is_cost_restricted(current_user.role, dash.active_mode, sanitized_ctx)
+    clean_message = payload.message.strip()
+
+    user_msg = ChatMessage(
+        project_id=project_id,
+        sender="user",
+        content=clean_message,
+        provider_used="human",
+    )
+    db.add(user_msg)
+    db.commit()
+    db.refresh(user_msg)
+
+    async def _event_generator() -> AsyncIterator[str]:
+        t0 = time.perf_counter()
+        yield _sse_format("stage", {"stage": "wbs_check", "message": "Checking WBS rules..."})
+        yield _sse_format("stage", {"stage": "benchmarks", "message": "Analyzing Top-3 benchmarks..."})
+        for cit in final_citations:
+            yield _sse_format("citation", {"citation": cit})
+
+        provider_used = "rule_engine"
+        model_name = "deterministic-rule-engine"
+        tool_invoked: str | None = None
+        token_usage: dict[str, int] = {}
+        fallback_used = False
+        fallback_notice: str | None = None
+        final_text = ""
+
+        async with get_ai_concurrency_semaphore():
+            candidates = _provider_candidate_order()
+            if is_ai_kill_switch_active():
+                candidates = ["rule_engine"]
+            attempted: list[str] = []
+            last_err: str | None = None
+            system_prompt = _build_system_instruction(sanitized_ctx, current_user.role, final_citations)
+            local_prompt = _build_local_llm_system_instruction(sanitized_ctx, current_user.role, final_citations)
+
+            for cand in candidates:
+                if cand == "rule_engine":
+                    final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
+                    provider_used = "rule_engine"
+                    model_name = "deterministic-rule-engine"
+                    fallback_used = bool(attempted)
+                    if attempted:
+                        fallback_notice = (
+                            f"Switched to Local Rule Engine because {', '.join(attempted)} was unavailable ({last_err or 'Error'})."
+                        )
+                    break
+
+                attempted.append(cand)
+                prompt = local_prompt if cand == "local_llm" else system_prompt
+                messages: list[dict[str, Any]] = [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": clean_message},
+                ]
+                call_fn = _call_local_llm_async if cand == "local_llm" else _call_azure_async
+                try:
+                    text, tool_calls, usage = await call_fn(messages, tools=[WBS_CHECK_TOOL_SCHEMA])
+                    token_usage.update(usage)
+                    if tool_calls:
+                        messages.append({"role": "assistant", "content": None, "tool_calls": tool_calls})
+                        invoked: list[str] = []
+                        for tc in tool_calls[:3]:
+                            if not isinstance(tc, dict):
+                                continue
+                            fn_obj = tc.get("function") or {}
+                            fn_name = str(fn_obj.get("name") or "")
+                            raw_args = fn_obj.get("arguments") or "{}"
+                            dispatched = dispatch_wbs_tool_call(
+                                fn_name,
+                                raw_args,
+                                db=db,
+                                current_user=current_user,
+                                expected_project_id=project_id,
+                            )
+                            invoked.append(fn_name)
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": str(tc.get("id") or "call_wbs_check"),
+                                    "content": json.dumps(dispatched["tool_result"], default=str),
+                                }
+                            )
+                        tool_invoked = ",".join(invoked) if invoked else None
+                        text2, _, usage2 = await call_fn(messages, tools=None)
+                        for k, v in usage2.items():
+                            token_usage[k] = token_usage.get(k, 0) + v
+                        text = text2
+
+                    if not text or not text.strip():
+                        raise ValueError(f"Empty response from {cand}.")
+                    final_text = text.strip()
+                    provider_used = cand
+                    model_name = get_model_name_for_provider(cand) or cand
+                    fallback_used = False
+                    fallback_notice = None
+                    break
+                except Exception as exc:
+                    last_err = type(exc).__name__
+                    logger.warning(
+                        "llm_stream_fallback",
+                        extra={"provider": cand, "error_class": last_err},
+                    )
+            else:
+                final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
+                provider_used = "rule_engine"
+                model_name = "deterministic-rule-engine"
+                fallback_used = bool(attempted)
+                if attempted:
+                    fallback_notice = (
+                        f"Switched to Local Rule Engine because {', '.join(attempted)} was unavailable ({last_err or 'Error'})."
+                    )
+
+        # Enforce CM commercial output guard BEFORE emitting any token chunk.
+        if restricted and contains_commercial_content(final_text):
+            final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
+            logger.warning(
+                "cm_llm_stream_output_redacted",
+                extra={"provider": provider_used, "project_id": project_id},
+            )
+            db.add(
+                AuditLog(
+                    project_id=project_id,
+                    user_id=current_user.id,
+                    user_name=current_user.full_name,
+                    action="SECURITY_CM_OUTPUT_REDACTED",
+                    details_json=json.dumps(
+                        {
+                            "provider_used": provider_used,
+                            "reason": "commercial_content_detected",
+                        }
+                    ),
+                )
+            )
+            db.flush()
+
+        for delta in _chunk_text_for_stream(final_text):
+            yield _sse_format("token", {"delta": delta})
+
+        latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
+        bot_msg = ChatMessage(
+            project_id=project_id,
+            sender="assistant",
+            content=final_text,
+            provider_used=provider_used,
+            model_name=model_name,
+            tool_invoked=tool_invoked,
+            token_usage_json=json.dumps(token_usage, default=str),
+            latency_ms=latency_ms,
+            citations_json=json.dumps(final_citations, default=str),
+        )
+        db.add(bot_msg)
+        db.commit()
+        db.refresh(bot_msg)
+
+        yield _sse_format(
+            "done",
+            {
+                "provider_used": provider_used,
+                "model_name": model_name,
+                "tool_invoked": tool_invoked,
+                "token_usage": token_usage,
+                "latency_ms": latency_ms,
+                "fallback_used": fallback_used,
+                "fallback_notice": fallback_notice,
+                "citations": final_citations,
+                "user_message": {
+                    "id": user_msg.id,
+                    "sender": "user",
+                    "content": user_msg.content,
+                    "provider_used": user_msg.provider_used,
+                    "latency_ms": None,
+                    "citations": [],
+                    "created_at": user_msg.created_at.isoformat(),
+                },
+                "assistant_message": {
+                    "id": bot_msg.id,
+                    "sender": "assistant",
+                    "content": bot_msg.content,
+                    "provider_used": bot_msg.provider_used,
+                    "latency_ms": bot_msg.latency_ms,
+                    "citations": final_citations,
+                    "created_at": bot_msg.created_at.isoformat(),
+                },
+            },
+        )
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

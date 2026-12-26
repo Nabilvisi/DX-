@@ -1,5 +1,6 @@
 # Version control & local secrets
 .git
+.github
 .gitignore
 .env
 .env.*
@@ -13,11 +14,14 @@ frontend/.env.*
 
 # Local SQLite databases, backups & runtime uploads
 *.db
+*.db-*
 *.db-wal
 *.db-shm
 *.db-journal
+*.sqlite*
 *.sqlite
 *.sqlite3
+planie.backup.*.db
 backup/
 tmp/
 backend/uploads/

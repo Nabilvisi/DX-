@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
@@ -81,6 +81,12 @@ class ProjectRun(Base):
     members: Mapped[list["ProjectMember"]] = relationship(
         "ProjectMember", back_populates="project", cascade="all, delete-orphan"
     )
+    estimate_versions: Mapped[list["EstimateVersion"]] = relationship(
+        "EstimateVersion", back_populates="project", cascade="all, delete-orphan"
+    )
+    outbox_jobs: Mapped[list["OutboxJob"]] = relationship(
+        "OutboxJob", back_populates="project", cascade="all, delete-orphan"
+    )
 
 
 class ProjectMember(Base):
@@ -92,6 +98,47 @@ class ProjectMember(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="members")
+
+
+class EstimateVersion(Base):
+    __tablename__ = "estimate_versions"
+    __table_args__ = (
+        UniqueConstraint("project_id", "version_number", name="uq_estimate_versions_project_version"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("project_runs.id"), index=True, nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    assumptions_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    data_bank_version: Mapped[str] = mapped_column(String(120), default="local_json_mirror", nullable=False)
+    created_by_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="estimate_versions")
+
+
+class OutboxJob(Base):
+    __tablename__ = "outbox_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), unique=True, index=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("project_runs.id"), index=True, nullable=False)
+    job_type: Mapped[str] = mapped_column(String(64), default="estimation_pipeline", nullable=False)
+    estimate_version_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("estimate_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    payload_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True, nullable=False)  # QUEUED|RUNNING|RETRY_WAIT|SUCCEEDED|DEAD
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="outbox_jobs")
+    estimate_version: Mapped["EstimateVersion | None"] = relationship("EstimateVersion")
 
 
 class ProjectTask(Base):
@@ -160,6 +207,9 @@ class ChatMessage(Base):
     sender: Mapped[str] = mapped_column(String(24), nullable=False)  # user | assistant
     content: Mapped[str] = mapped_column(Text, nullable=False)
     provider_used: Mapped[str] = mapped_column(String(40), default="rule_engine")
+    model_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    tool_invoked: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    token_usage_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     citations_json: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

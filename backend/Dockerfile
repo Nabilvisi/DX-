@@ -22,7 +22,7 @@ RUN pip install --no-cache-dir --no-index --find-links=/wheels /wheels/*.whl && 
 
 COPY backend /app/backend
 COPY sample_data /app/sample_data
-RUN chmod +x /app/backend/docker-entrypoint.sh && chown -R planie:planie /app
+RUN mkdir -p /app/backend/uploads && chmod +x /app/backend/docker-entrypoint.sh && chown -R planie:planie /app
 
 USER planie
 EXPOSE 8000

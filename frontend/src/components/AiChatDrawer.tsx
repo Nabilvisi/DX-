@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Bot, Send, Sparkles, User, X } from "lucide-react";
+import { AlertTriangle, Bot, Send, ShieldCheck, Sparkles, Square, User, X } from "lucide-react";
 import { api } from "../api/client";
-import type { ChatMessageItem, ViewModeType } from "../types/planie";
+import type { ChatCitation, ChatMessageItem, ViewModeType } from "../types/planie";
 
 interface Props {
   projectId: string;
@@ -11,10 +11,8 @@ interface Props {
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
-  azure_openai: "Live Azure OpenAI",
-  local_llm: "Local SLM (Foundry / Phi-4)",
-  gemini: "Live Gemini AI",
-  openai: "Live OpenAI",
+  azure_openai: "Enterprise Azure OpenAI",
+  local_llm: "Local Open-Source LLM",
   rule_engine: "Local Rule Engine",
 };
 
@@ -93,12 +91,20 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
   const [suggestedPrompts, setSuggestedPrompts] = useState<string[]>([]);
   const [provider, setProvider] = useState<string>("rule_engine");
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [stageMessage, setStageMessage] = useState<string | null>(null);
+  const [streamingContent, setStreamingContent] = useState<string>("");
+  const [streamingCitations, setStreamingCitations] = useState<ChatCitation[]>([]);
   const [input, setInput] = useState<string>("");
   const [sending, setSending] = useState<boolean>(false);
+  const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      return;
+    }
     setFallbackNotice(null);
     api
       .getChatHistory(projectId)
@@ -114,28 +120,109 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
     if (open) {
       endRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages, open]);
+  }, [messages, streamingContent, open]);
 
   if (!open) return null;
+
+  const stopGeneration = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSending(false);
+    setStageMessage(null);
+    if (streamingContent.trim()) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now(),
+          sender: "assistant",
+          content: streamingContent + "\n\n*(Generation stopped by user.)*",
+          provider_used: provider,
+          citations: streamingCitations,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+    }
+    setStreamingContent("");
+    setStreamingCitations([]);
+  };
 
   const sendQuery = async (queryText: string) => {
     const trimmed = queryText.trim();
     if (!trimmed || sending) return;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const optimisticUser: ChatMessageItem = {
+      id: -Date.now(),
+      sender: "user",
+      content: trimmed,
+      provider_used: "human",
+      citations: [],
+      created_at: new Date().toISOString(),
+    };
+
     setSending(true);
     setInput("");
+    setStageMessage("Connecting to PLANIE Genie...");
+    setStreamingContent("");
+    setStreamingCitations([]);
+    setMessages((prev) => [...prev, optimisticUser]);
+
+    let completed = false;
     try {
-      const res = await api.sendChatMessage(projectId, trimmed, activeMode);
-      setMessages((prev) => [...prev, res.user_message, res.assistant_message]);
-      setProvider(res.provider_used);
-      if (res.fallback_used || res.fallback_notice) {
-        setFallbackNotice(
-          res.fallback_notice ||
-            "External AI provider unavailable — answered via deterministic Local Rule Engine."
-        );
-      } else {
-        setFallbackNotice(null);
+      await api.streamChatMessage(
+        projectId,
+        trimmed,
+        activeMode,
+        {
+          onStage: (_stage, label) => {
+            setStageMessage(label);
+          },
+          onCitation: (cit) => {
+            setStreamingCitations((prev) =>
+              prev.some((existing) => existing.id === cit.id) ? prev : [...prev, cit]
+            );
+          },
+          onToken: (delta) => {
+            setStageMessage(null);
+            setStreamingContent((prev) => prev + delta);
+          },
+          onDone: (res) => {
+            completed = true;
+            setMessages((prev) => {
+              const withoutOptimistic = prev.filter((m) => m.id !== optimisticUser.id);
+              return [...withoutOptimistic, res.user_message, res.assistant_message];
+            });
+            setProvider(res.provider_used);
+            setStreamingContent("");
+            setStreamingCitations([]);
+            setStageMessage(null);
+            if (res.fallback_used || res.fallback_notice) {
+              setFallbackNotice(
+                res.fallback_notice ||
+                  "Local AI provider unavailable — answered via deterministic Local Rule Engine."
+              );
+            } else {
+              setFallbackNotice(null);
+            }
+          },
+        },
+        controller.signal
+      );
+
+      if (!completed && !controller.signal.aborted) {
+        const res = await api.sendChatMessage(projectId, trimmed, activeMode);
+        setMessages((prev) => {
+          const withoutOptimistic = prev.filter((m) => m.id !== optimisticUser.id);
+          return [...withoutOptimistic, res.user_message, res.assistant_message];
+        });
+        setProvider(res.provider_used);
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -147,7 +234,11 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
         },
       ]);
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setSending(false);
+      setStageMessage(null);
     }
   };
 
@@ -160,10 +251,13 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
             <Sparkles className="w-4 h-4 text-white" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="text-sm font-bold">PLANIE Genie Assistant</h3>
               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/10 text-cyan-200">
                 {PROVIDER_LABELS[provider] || "Local Rule Engine"}
+              </span>
+              <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-200 border border-teal-400/30">
+                {activeMode}
               </span>
             </div>
             <p className="text-[11px] text-slate-300">
@@ -177,6 +271,14 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
         >
           <X className="w-4 h-4" />
         </button>
+      </div>
+
+      {/* Explicit AI Advisory Disclaimer Badge */}
+      <div className="px-3.5 py-1.5 bg-slate-100 border-b border-slate-200 text-[10px] font-semibold text-slate-600 flex items-center gap-1.5">
+        <ShieldCheck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+        <span>
+          AI Advisory Only — Python owns all deterministic schedule, resource &amp; cost calculations.
+        </span>
       </div>
 
       {/* Fallback Notice */}
@@ -256,10 +358,33 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
           );
         })}
 
-        {sending && (
-          <div className="flex items-center gap-2 text-xs text-slate-500 pl-9">
-            <span className="w-2 h-2 rounded-full bg-teal-500 animate-ping" />
-            <span>Analyzing project estimates &amp; SharePoint benchmarks...</span>
+        {/* Live SSE Streaming Bubble */}
+        {sending && (streamingContent || stageMessage) && (
+          <div className="flex items-start gap-2.5 justify-start">
+            <div className="w-7 h-7 rounded-full bg-[#0B1B3A] text-cyan-300 flex items-center justify-center shrink-0 mt-0.5">
+              <Bot className="w-4 h-4" />
+            </div>
+            <div className="max-w-[85%] rounded-2xl px-3.5 py-2.5 shadow-sm bg-white border border-teal-200 text-slate-700 space-y-2">
+              {stageMessage && (
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-teal-700">
+                  <span className="w-2 h-2 rounded-full bg-teal-500 animate-ping" />
+                  <span>{stageMessage}</span>
+                </div>
+              )}
+              {streamingContent && renderFormattedText(streamingContent)}
+              {streamingCitations.length > 0 && (
+                <div className="pt-1 border-t border-slate-100 flex flex-wrap gap-1">
+                  {streamingCitations.slice(0, 6).map((cit) => (
+                    <span
+                      key={cit.id}
+                      className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/80"
+                    >
+                      [{cit.id}] {cit.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
         <div ref={endRef} />
@@ -303,13 +428,25 @@ export const AiChatDrawer: React.FC<Props> = ({ projectId, activeMode, open, onC
           placeholder="Ask about Tower Cranes, compression, risks..."
           className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
         />
-        <button
-          type="submit"
-          disabled={!input.trim() || sending}
-          className="p-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-40 transition"
-        >
-          <Send className="w-4 h-4" />
-        </button>
+        {sending ? (
+          <button
+            type="button"
+            onClick={stopGeneration}
+            className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition"
+            title="Stop Generation"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+            <span>Stop</span>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!input.trim()}
+            className="p-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-40 transition"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        )}
       </form>
     </aside>
   );

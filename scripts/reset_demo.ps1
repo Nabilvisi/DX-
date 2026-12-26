@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 
 $PlanieRoot = Split-Path -Parent $PSScriptRoot
 $BackendDir = Join-Path $PlanieRoot "backend"
@@ -8,31 +8,31 @@ $AlembicExe = Join-Path $BackendDir ".venv\Scripts\alembic.exe"
 
 Write-Host "=== PLANIE v2.0 — Demo Database Reset ===" -ForegroundColor Cyan
 
-# 1. Backup existing SQLite DB(s) if present (both backend\planie.db and root planie.db)
-$CandidateDbs = @(
-    (Join-Path $BackendDir "planie.db"),
-    (Join-Path $PlanieRoot "planie.db")
-) | Select-Object -Unique
+# 1. Check for legacy split-brain root planie.db (warn only — NEVER auto-delete user data)
+$LegacyRootDb = Join-Path $PlanieRoot "planie.db"
+if (Test-Path $LegacyRootDb) {
+    Write-Warning "[WARN] Split-brain SQLite file detected at root: $LegacyRootDb"
+    Write-Warning "[WARN] Canonical local database is $DbPath. Root planie.db was NOT deleted."
+    Write-Warning "[WARN] After verifying your data, archive or remove root planie.db manually."
+}
 
+# 2. Backup and reset canonical SQLite DB (backend\planie.db) only
 $BackedUpAny = $false
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
-foreach ($DbPath in $CandidateDbs) {
-    if (Test-Path $DbPath) {
-        $BackedUpAny = $true
-        $DbDir = Split-Path -Parent $DbPath
-        $BackupPath = Join-Path $DbDir "planie.backup.$Stamp.db"
-        Copy-Item -Path $DbPath -Destination $BackupPath -Force
-        Write-Host "[BACKUP] Saved existing database to: $BackupPath" -ForegroundColor Yellow
-        Remove-Item -Path $DbPath -Force
-        foreach ($sidecar in @("$DbPath-wal", "$DbPath-shm")) {
-            if (Test-Path $sidecar) {
-                Remove-Item -Path $sidecar -Force
-            }
+if (Test-Path $DbPath) {
+    $BackedUpAny = $true
+    $BackupPath = Join-Path $BackendDir "planie.backup.$Stamp.db"
+    Copy-Item -Path $DbPath -Destination $BackupPath -Force
+    Write-Host "[BACKUP] Saved existing canonical database to: $BackupPath" -ForegroundColor Yellow
+    Remove-Item -Path $DbPath -Force
+    foreach ($sidecar in @("$DbPath-wal", "$DbPath-shm")) {
+        if (Test-Path $sidecar) {
+            Remove-Item -Path $sidecar -Force
         }
     }
 }
 if (-not $BackedUpAny) {
-    Write-Host "[INFO] No existing planie.db found; creating fresh database." -ForegroundColor Gray
+    Write-Host "[INFO] No existing backend\planie.db found; creating fresh canonical database." -ForegroundColor Gray
 }
 
 # 2. Re-initialize clean schema via Alembic and seed demo accounts

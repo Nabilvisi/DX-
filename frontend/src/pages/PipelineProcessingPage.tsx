@@ -61,6 +61,9 @@ export const PipelineProcessingPage: React.FC = () => {
   const [taskEditorOpen, setTaskEditorOpen] = useState(false);
   const [exportingDraft, setExportingDraft] = useState(false);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [isStuck, setIsStuck] = useState(false);
+  const [pollEpoch, setPollEpoch] = useState(0);
 
   const [status, setStatus] = useState<PipelineStatusResponse>({
     id: projectId || "",
@@ -85,20 +88,42 @@ export const PipelineProcessingPage: React.FC = () => {
   useEffect(() => {
     if (!projectId) return;
     let active = true;
+    let stopped = false;
     let redirected = false;
-
     let timer: ReturnType<typeof setInterval> | null = null;
+    let lastProgress = -1;
+    let lastChangeAt = Date.now();
+
+    const stopPolling = () => {
+      stopped = true;
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
 
     const poll = async () => {
+      if (stopped || !active) return;
       try {
         const res = await api.getPipelineStatus(projectId);
-        if (!active) return;
+        if (!active || stopped) return;
         setStatus(res);
-        if ((res.is_ready || res.stage === "FAILED") && timer !== null) {
-          clearInterval(timer);
-          timer = null;
+        if (res.progress_pct !== lastProgress) {
+          lastProgress = res.progress_pct;
+          lastChangeAt = Date.now();
+          setIsStuck(false);
+        } else if (
+          res.stage !== "LAUNCH" &&
+          res.stage !== "FAILED" &&
+          Date.now() - lastChangeAt > 25000
+        ) {
+          setIsStuck(true);
         }
-        if (res.is_ready && autoContinue && !redirected) {
+        if (res.is_ready || res.stage === "LAUNCH" || res.stage === "FAILED") {
+          stopPolling();
+          setIsStuck(false);
+        }
+        if ((res.is_ready || res.stage === "LAUNCH") && autoContinue && !redirected) {
           redirected = true;
           setTimeout(() => {
             if (active) {
@@ -107,19 +132,41 @@ export const PipelineProcessingPage: React.FC = () => {
           }, 700);
         }
       } catch {
-        // retry on next interval
+        // retry on next interval until stopped
       }
     };
 
-    poll();
     timer = setInterval(poll, 400);
+    poll();
     return () => {
       active = false;
-      if (timer !== null) {
-        clearInterval(timer);
-      }
+      stopPolling();
     };
-  }, [projectId, navigate, activeMode, autoContinue]);
+  }, [projectId, navigate, activeMode, autoContinue, pollEpoch]);
+
+  const handleRetryPipeline = async () => {
+    if (!projectId || retrying) return;
+    setRetrying(true);
+    setDraftNotice(null);
+    setIsStuck(false);
+    try {
+      const res = await api.retryPipeline(projectId);
+      setStatus((prev) => ({
+        ...prev,
+        stage: (res.pipeline_stage as PipelineStatusResponse["stage"]) || "PLAN",
+        stage_index: 1,
+        progress_pct: res.pipeline_progress ?? 5,
+        status_message: res.pipeline_message || "Retrying estimation pipeline...",
+        is_ready: false,
+        milestones: [],
+      }));
+      setPollEpoch((n) => n + 1);
+    } catch (err) {
+      setDraftNotice(err instanceof Error ? err.message : "Failed to retry pipeline.");
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const handleQuickDraftExport = async () => {
     if (!projectId) return;
@@ -196,18 +243,32 @@ export const PipelineProcessingPage: React.FC = () => {
           </div>
         </div>
 
-        {status.stage === "FAILED" && (
-          <div className="p-4 rounded-xl bg-red-500/15 border border-red-400/40 flex items-center justify-between gap-4">
+        {(status.stage === "FAILED" || isStuck) && (
+          <div className="p-4 rounded-xl bg-red-500/15 border border-red-400/40 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2.5 text-xs text-red-200">
               <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
-              <span>{status.status_message}</span>
+              <span>
+                {status.stage === "FAILED"
+                  ? status.status_message
+                  : "Pipeline appears stalled. You can retry processing or return to configuration."}
+              </span>
             </div>
-            <Link
-              to="/configure"
-              className="px-4 py-2 rounded-lg bg-white text-slate-900 text-xs font-bold"
-            >
-              Return to Configure
-            </Link>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={retrying}
+                onClick={handleRetryPipeline}
+                className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold disabled:opacity-50"
+              >
+                {retrying ? "Retrying..." : "Retry Failed Pipeline"}
+              </button>
+              <Link
+                to="/configure"
+                className="px-4 py-2 rounded-lg bg-white text-slate-900 text-xs font-bold"
+              >
+                Return to Configure
+              </Link>
+            </div>
           </div>
         )}
 

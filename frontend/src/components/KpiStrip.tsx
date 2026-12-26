@@ -138,7 +138,7 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ data }) => {
               <span className="font-semibold text-slate-700">
                 ${kpis.unit_cost_usd_per_sqm?.toLocaleString()}/m²
               </span>{" "}
-              ({data.assumptions.cost_contingency_pct}% contingency)
+              ({data.assumptions.cost_contingency_pct ?? 10}% contingency)
             </p>
           </div>
           <div className="p-2.5 rounded-lg bg-purple-50 text-purple-600">

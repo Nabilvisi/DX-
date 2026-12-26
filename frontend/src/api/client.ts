@@ -309,6 +309,16 @@ export const api = {
   getPipelineStatus: (projectId: string) =>
     apiFetch<PipelineStatusResponse>(`/api/projects/${projectId}/status`),
 
+  retryPipeline: (projectId: string) =>
+    apiFetch<{
+      id: string;
+      pipeline_stage: string;
+      pipeline_progress: number;
+      pipeline_message: string;
+      job_id?: number;
+      job_status?: string;
+    }>(`/api/projects/${projectId}/retry`, { method: "POST" }),
+
   getDashboard: (projectId: string, mode?: ViewModeType, asOfMonth?: number) => {
     const params = new URLSearchParams();
     if (mode) params.set("mode", mode);
@@ -335,7 +345,7 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({
         tasks,
-        ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+        ...(expectedVersion !== undefined ? { expected_task_version: expectedVersion } : {}),
       }),
     });
   },
@@ -409,6 +419,101 @@ export const api = {
       body: JSON.stringify({ message, active_mode: activeMode ?? null }),
     }),
 
+  streamChatMessage: async (
+    projectId: string,
+    message: string,
+    activeMode: ViewModeType | undefined,
+    handlers: {
+      onStage?: (stage: string, label: string) => void;
+      onCitation?: (citation: ChatCitation) => void;
+      onToken?: (delta: string) => void;
+      onDone?: (payload: {
+        user_message: ChatMessageItem;
+        assistant_message: ChatMessageItem;
+        provider_used: string;
+        model_name?: string | null;
+        tool_invoked?: string | null;
+        latency_ms: number;
+        citations: ChatCitation[];
+        fallback_used?: boolean;
+        fallback_notice?: string | null;
+      }) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const token = getStoredToken();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const resp = await fetch(`/api/projects/${projectId}/chat/stream`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message, active_mode: activeMode ?? null }),
+      signal,
+    });
+    if (!resp.ok || !resp.body) {
+      let detail = `Streaming request failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (err?.detail) detail = String(err.detail);
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(detail);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const dispatchBlock = (block: string) => {
+      let eventType = "message";
+      const dataLines: string[] = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (rawLine.startsWith("event:")) {
+          eventType = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trim());
+        }
+      }
+      if (!dataLines.length) return;
+      try {
+        const parsed = JSON.parse(dataLines.join("\n"));
+        const kind = eventType !== "message" ? eventType : String(parsed.type || "message");
+        if (kind === "stage" && handlers.onStage) {
+          handlers.onStage(String(parsed.stage || ""), String(parsed.message || ""));
+        } else if (kind === "citation" && handlers.onCitation && parsed.citation) {
+          handlers.onCitation(parsed.citation as ChatCitation);
+        } else if (kind === "token" && handlers.onToken && typeof parsed.delta === "string") {
+          handlers.onToken(parsed.delta);
+        } else if (kind === "done" && handlers.onDone) {
+          handlers.onDone(parsed);
+        }
+      } catch {
+        // ignore malformed chunk
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx = buffer.indexOf("\n\n");
+      while (sepIdx !== -1) {
+        const block = buffer.slice(0, sepIdx).trim();
+        buffer = buffer.slice(sepIdx + 2);
+        if (block) dispatchBlock(block);
+        sepIdx = buffer.indexOf("\n\n");
+      }
+    }
+    if (buffer.trim()) {
+      dispatchBlock(buffer.trim());
+    }
+  },
+
   exportPptx: async (
     projectId: string,
     draftPreview: boolean,
@@ -479,5 +584,40 @@ export const api = {
     const disposition = resp.headers.get("Content-Disposition") || "";
     const match = disposition.match(/filename="?([^"]+)"?/i);
     return { blob: await resp.blob(), filename: match ? match[1] : "PLANIE_Schedule.xlsx" };
+  },
+
+  exportOnePagerPdf: async (
+    projectId: string,
+    draftPreview: boolean,
+    activeMode: ViewModeType,
+    asOfMonth?: number
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const resp = await fetch(`/api/projects/${projectId}/export/onepager-pdf`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        draft_preview: draftPreview,
+        active_mode: activeMode,
+        as_of_month: asOfMonth ?? null,
+      }),
+    });
+    if (!resp.ok) {
+      let detail = `One-Pager PDF export failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (err?.detail) detail = err.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match ? match[1] : `PLANIE_OnePager_${draftPreview ? "DRAFT" : "FINAL"}.pdf`;
+    return { blob: await resp.blob(), filename };
   },
 };

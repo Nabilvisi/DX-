@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 RoleType = Literal["pm", "cm", "procurement"]
 ViewModeType = Literal["pm", "construction", "procurement"]
@@ -73,7 +73,7 @@ class TokenResponse(BaseModel):
 class AssumptionsModel(BaseModel):
     tower_cranes_override: int | None = Field(default=None, ge=1, le=10)
     duration_buffer_pct: float = Field(default=0.0, ge=-25.0, le=40.0)
-    cost_contingency_pct: float = Field(default=10.0, ge=0.0, le=30.0)
+    cost_contingency_pct: float | None = Field(default=10.0, ge=0.0, le=30.0)
     manpower_productivity_factor: float = Field(default=1.0, ge=0.70, le=1.35)
 
 
@@ -166,6 +166,12 @@ class ExportPptxRequest(BaseModel):
     include_wbs: bool = False
 
 
+class ExportOnePagerPdfRequest(BaseModel):
+    draft_preview: bool = False
+    active_mode: ViewModeType = "pm"
+    as_of_month: int | None = None
+
+
 class SystemComponentStatus(BaseModel):
     status: ReadinessStatusType
     active_provider: str
@@ -254,7 +260,15 @@ class ProjectTasksResponse(BaseModel):
 
 class UpdateProjectTasksRequest(BaseModel):
     tasks: list[ProjectTaskInput] = Field(..., min_length=1, max_length=500)
-    expected_version: int | None = Field(default=None, ge=0)
+    expected_task_version: int | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("expected_task_version", "expected_version"),
+    )
+
+    @property
+    def expected_version(self) -> int | None:
+        return self.expected_task_version
 
     @model_validator(mode="after")
     def _check_total_weight(self) -> "UpdateProjectTasksRequest":

@@ -30,14 +30,18 @@ JSON_COLUMNS_BY_TABLE: dict[str, tuple[str, ...]] = {
         "matched_benchmarks_json",
     ),
     "project_tasks": ("predecessors_json",),
+    "estimate_versions": ("payload_json", "assumptions_json"),
+    "outbox_jobs": ("payload_json",),
     "review_records": ("checklist_json",),
-    "chat_messages": ("citations_json",),
+    "chat_messages": ("citations_json", "token_usage_json"),
     "audit_logs": ("details_json",),
 }
 
 INTEGER_PK_TABLES: tuple[str, ...] = (
     "users",
     "project_members",
+    "estimate_versions",
+    "outbox_jobs",
     "project_tasks",
     "review_records",
     "chat_messages",

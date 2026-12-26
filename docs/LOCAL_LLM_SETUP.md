@@ -1,71 +1,89 @@
-# PLANIE v2.0 — Offline Local LLM Setup (Microsoft Foundry Local)
+# PLANIE v2.0 — 100% Open-Source Local LLM Setup (Ollama & Foundry Local)
 
-PLANIE supports 100% offline, on-device **AI Genie** chat and project estimation analysis using **Microsoft Foundry Local** — an OpenAI-compatible inference daemon running on `127.0.0.1` with **zero external cloud calls** and **zero project data leaving your machine**.
+PLANIE runs **AI Genie** chat, read-only WBS review tool calling (`check_wbs_draft`), and optional document vision extraction with **zero pay-as-you-go cloud billing** and **zero public Gemini/OpenAI fallback** (`AI_POLICY_MODE=local_only`, `SEC05`).
 
 ---
 
-## 1. Architecture & Data Boundary
+## 1. Architecture & Security Guarantees
 
-| Component | Location / Behavior | Security & Sync Guarantee |
+| Component | Behavior | Security / RAM Guard |
 | :--- | :--- | :--- |
-| **Foundry Local CLI & Runtime** | Installed via `winget` with `--scope user` (`%LOCALAPPDATA%\Microsoft\WindowsApps\foundry.exe`) | Zero Administrator/UAC prompts required on corporate laptops. |
-| **ONNX Model Weights Cache** | `%USERPROFILE%\.foundry\cache\models` | Stored **outside OneDrive** and outside the Git repository so multi-hundred-MB `.onnx` weights never sync to OneDrive or bloat Git commits. |
-| **Inference Endpoint** | `http://127.0.0.1:<dynamic_port>/v1` | Loopback-only OpenAI-compatible API; RBAC sanitization (`sanitize_context_for_role()`) still strips commercial cost/margin fields for Construction Managers before prompting. |
-| **Provider Fallback Chain** | `azure_openai` -> `local_llm` -> `gemini` -> `openai` -> `rule_engine` | In `LLM_PROVIDER=auto`, if Foundry Local is stopped or unreachable, PLANIE falls back cleanly to configured cloud providers or the deterministic `rule_engine` without HTTP 500 errors. |
+| **Inference Protocol** | OpenAI-compatible HTTP (`{LOCAL_LLM_BASE_URL}/chat/completions`) | Compatible with **Ollama** (`http://127.0.0.1:11434/v1`), **Microsoft Foundry Local**, and **vLLM**. |
+| **Memory Guard** | `LLM_NUM_CTX=4096`, `temperature=0.1` | Prevents KV-cache runaway on 16 GB RAM corporate laptops. |
+| **Concurrency Guard** | `AI_MAX_CONCURRENCY=1` (laptop) / `4` (GPU server) | Backed by an async semaphore so simultaneous requests queue cleanly instead of triggering OOM. |
+| **Provider Fallback Chain** | `local_only`: `local_llm` -> `rule_engine`<br>`enterprise_approved`: `local_llm` -> `azure_openai` -> `rule_engine` | Public Gemini/OpenAI keys are hard-blocked and ignored with a policy warning. Unreachable local daemons degrade cleanly to `rule_engine` (HTTP `200`). |
+| **Instant Kill-Switch** | `LLM_PROVIDER=rule_engine`, `AI_KILL_SWITCH=true`, or `POST /api/system/ai-kill-switch` | Immediately routes all chat to deterministic engineering replies while keeping estimation 100% online. |
+| **RBAC & Injection Defense** | Deny-by-default CM sanitizer + `<UNTRUSTED_DOCUMENT_DATA>` delimiters | Commercial cost/margin/contingency text is stripped before prompting AND guarded post-generation across all providers (`SECURITY_CM_OUTPUT_REDACTED`). |
 
 ---
 
-## 2. One-Command Initial Setup
-
-From the PLANIE root directory in Windows PowerShell 5.1:
+## 2. Option A — Windows 16 GB RAM Laptop (Ollama — Recommended)
 
 ```powershell
-# Default lightweight CPU model (~822 MB) — recommended for standard 16 GB laptops
-powershell -ExecutionPolicy Bypass -File "scripts\setup_local_llm.ps1"
+# Pulls qwen2.5:3b (default) + qwen2.5:7b (optional stronger model), sets RAM guards, updates backend\.env
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_ollama_16gb.ps1
+
+# Optional: also pull local multimodal vision model (gemma3:4b) for scanned PDFs/drawings
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_ollama_16gb.ps1 -PullVision
 ```
 
-To install and configure `phi-4-mini` (~2.2 GB) on higher-RAM / GPU workstations:
+What `scripts\setup_ollama_16gb.ps1` configures:
+- User & session env vars: `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_KEEP_ALIVE=2m`.
+- `backend\.env` updates (preserving existing secrets/DB settings): `AI_POLICY_MODE=local_only`, `LLM_PROVIDER=auto`, `LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1`, `LOCAL_LLM_MODEL=qwen2.5:3b`, `LOCAL_VISION_MODEL=gemma3:4b`, `LLM_NUM_CTX=4096`, `AI_MAX_CONCURRENCY=1`, `LLM_TIMEOUT_SECONDS=45.0`.
+- Verifies `http://127.0.0.1:11434/v1/models` returns HTTP `200`.
 
+Launch the app afterward with:
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts\setup_local_llm.ps1" -Model "phi-4-mini"
+powershell -ExecutionPolicy Bypass -File .\scripts\start_planie.ps1
 ```
-
-### What `scripts\setup_local_llm.ps1` Does
-1. Checks for `foundry.exe`; if missing, installs `Microsoft.FoundryLocal` strictly in **user scope** (`winget install Microsoft.FoundryLocal --scope user --accept-source-agreements --accept-package-agreements`).
-2. Starts the Foundry Local daemon (`foundry server start`) if not running and detects the active loopback endpoint (`http://127.0.0.1:<port>/v1`).
-3. Downloads/caches and loads the requested model into `%USERPROFILE%\.foundry\cache\models`.
-4. Initializes `backend\.env` from `backend\.env.example` if missing (generating a fresh `JWT_SECRET`), and safely updates **only** `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL`, `LOCAL_LLM_API_KEY=local`, and `LLM_TIMEOUT_SECONDS=45.0` without touching existing secrets, SharePoint keys, or `LOCAL_BENCHMARK_XLSX_PATH`.
-5. Verifies `{LOCAL_LLM_BASE_URL}/models` returns **HTTP `200`** and prints a `PASS`/`FAIL` summary.
+*(When `:11434` is configured, `start_planie.ps1` skips Foundry Local port syncing so Ollama settings are preserved.)*
 
 ---
 
-## 3. Automatic Dynamic Port Synchronization (`scripts\start_planie.ps1`)
-
-Microsoft Foundry Local binds an OS-assigned localhost port that can rotate after Windows reboots or daemon restarts.
-
-`scripts\start_planie.ps1` includes a non-blocking **Foundry Local Auto-Port Sync** step right before launching FastAPI (`:8000`):
-- Checks if `foundry` is on `PATH` and reads the active endpoint from `foundry server status --output json` (starting the daemon once if stopped).
-- Compares the live endpoint against `LOCAL_LLM_BASE_URL` in `backend\.env`; if the port rotated, updates only `LOCAL_LLM_BASE_URL` in place and prints `Foundry Local synced: http://127.0.0.1:<port>/v1`.
-- Verifies the configured `LOCAL_LLM_MODEL` is cached/listed in `/v1/models` and prints a reminder if `setup_local_llm.ps1` has not been run yet.
-- Never blocks startup: if Foundry Local is not installed or unavailable, PLANIE logs an informational line and continues starting FastAPI (`:8000`) and Vite (`:5173`) using cloud or `rule_engine` fallback.
-
-To bypass the Foundry check intentionally (for example, in headless CI or pure cloud/rule-engine testing):
+## 3. Option B — Windows 16 GB Laptop (Microsoft Foundry Local)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "scripts\start_planie.ps1" -SkipFoundryCheck
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_local_llm.ps1
+# Or higher-RAM workstation:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_local_llm.ps1 -Model "phi-4-mini"
+```
+Weights are cached under `%USERPROFILE%\.foundry\cache\models` (outside OneDrive and Git). Pass `-SkipFoundryCheck` to `start_planie.ps1` to bypass dynamic port sync.
+
+---
+
+## 4. Option C — Google Colab Preview (Ubuntu Linux + T4 GPU, Synthetic Data Only)
+
+Open [notebooks/planie_colab_preview.ipynb](../notebooks/planie_colab_preview.ipynb) on a **T4 GPU** runtime for 1-click setup (Ollama + Redis + validated 15-project Excel benchmark pack + `cloudflared` tunnel), or run the shell helper directly:
+```bash
+# Assumes Ollama is running locally on Colab (default http://127.0.0.1:11434) with qwen2.5:3b pulled
+chmod +x scripts/colab_run_preview.sh
+./scripts/colab_run_preview.sh
+```
+This script verifies `OLLAMA_HOST`, starts `redis-server` if installed, runs Alembic migrations, builds `frontend/dist` if missing, and launches single-port FastAPI + React SPA on port `8000` (`SERVE_FRONTEND_DIST=true`).
+
+> **Security Rule:** Use **anonymized synthetic dummy data only** in Google Colab previews.
+
+---
+
+## 5. Option D — Air-Gapped On-Premise Linux Server (`docker-compose.prod.yml`)
+
+On a staging machine with internet access, populate the `ollama_models` volume (`qwen2.5:3b`, `qwen2.5:7b`, `gemma3:4b`) and export it:
+```bash
+./scripts/load_models_offline.sh --export /tmp/ollama_models_bundle.tar.gz
+```
+Transfer the archive and `.sha256` sidecar to the air-gapped server, then load it into the Docker volume with **zero internet access**:
+```bash
+./scripts/load_models_offline.sh /opt/bundles/ollama_models_bundle.tar.gz
+docker compose -f docker-compose.prod.yml up -d ai_engine backend worker frontend
 ```
 
 ---
 
-## 4. Model Selection & Fallback Guidance
+## 6. Model Selection Matrix
 
-| Hardware Profile | Recommended `-Model` | Approximate Size | Notes |
+| Environment | Recommended Model | Settings | Notes |
 | :--- | :--- | :--- | :--- |
-| **Standard Corporate Laptop (16 GB RAM, CPU / iGPU)** | `qwen2.5-0.5b-instruct-generic-cpu:4` *(default)* | ~822 MB | Fast cold-load and responsive local Q&A on CPU without starving Windows/browser memory. |
-| **Workstation / Dedicated GPU (32+ GB RAM or NPU/dGPU)** | `phi-4-mini` | ~2.2 GB | Stronger multi-step reasoning and richer technical specification synthesis. |
-| **No Local LLM / Air-Gapped Minimal Mode** | *(none — automatic fallback)* | 0 MB | PLANIE automatically uses `rule_engine` for deterministic engineering metrics, schedule variance, and benchmark citations. |
-
-### Troubleshooting
-- **Port mismatch in System Readiness:** Re-run `.\scripts\start_planie.ps1` (or `.\scripts\setup_local_llm.ps1`) so `LOCAL_LLM_BASE_URL` in `backend\.env` is synced to the active port.
-- **Model timeout on first prompt:** Cold-loading ONNX weights can take several seconds; `setup_local_llm.ps1` sets `LLM_TIMEOUT_SECONDS=45.0` and pre-loads the model into daemon memory.
-- **Inspect daemon logs:** Run `foundry status` or `foundry server logs` in PowerShell.
+| **Corporate Laptop (16 GB RAM, CPU)** | `qwen2.5:3b` *(Ollama)* or `phi-4-mini` *(Foundry)* | `LLM_NUM_CTX=4096`, `AI_MAX_CONCURRENCY=1` | Responsive local chat & WBS review without starving browser/Excel. |
+| **Colab T4 / GPU Workstation** | `qwen2.5:7b` | `LLM_NUM_CTX=4096`, `AI_MAX_CONCURRENCY=2–4` | Stronger grounding and multi-step engineering explanations. |
+| **Scanned PDF / Drawing Vision** | `gemma3:4b` | `LOCAL_VISION_MODEL=gemma3:4b` | Falls back cleanly to local Tesseract OCR / `ocr_unavailable_fallback`. |
+| **Minimal / Offline CPU-Only** | `rule_engine` | `LLM_PROVIDER=rule_engine` | Zero RAM overhead; deterministic engineering KPIs & citations only. |

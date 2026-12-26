@@ -10,6 +10,7 @@ import {
   Database,
   Download,
   FileCheck2,
+  FileText,
   Lock,
   MessageSquareText,
   Sliders,
@@ -186,6 +187,36 @@ export const DashboardPage: React.FC = () => {
       showToast(`Exported ${filename} (${Math.max(1, Math.round(blob.size / 1024))} KB)`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Schedule export failed.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportOnePagerPdf = async (draftPreview: boolean) => {
+    if (!projectId || !data) return;
+    if (!draftPreview && data.review_status !== "approved") {
+      setReviewOpen(true);
+      return;
+    }
+    setExporting(true);
+    try {
+      const { blob, filename } = await api.exportOnePagerPdf(
+        projectId,
+        draftPreview,
+        data.active_mode,
+        asOfMonth
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${filename} (${Math.max(1, Math.round(blob.size / 1024))} KB)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "One-Pager PDF export failed.");
     } finally {
       setExporting(false);
     }
@@ -387,6 +418,16 @@ export const DashboardPage: React.FC = () => {
               >
                 <Download className="w-3 h-3 text-emerald-300" />
                 <span>.xlsx</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => handleExportOnePagerPdf(!(isApproved && data.can_publish_final_deck))}
+                title="Export 1-page A4 Executive Summary PDF"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-cyan-100 hover:bg-white/10 border-l border-white/15 transition disabled:opacity-50"
+              >
+                <FileText className="w-3 h-3 text-cyan-300" />
+                <span>Export One-Pager PDF</span>
               </button>
             </div>
 

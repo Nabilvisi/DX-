@@ -2,101 +2,112 @@
 
 **PLANIE** (*Plan + Genie*) is a production-ready technical estimation and project planning platform built for **Shimizu Corporation Indonesia — Engineering & Planning Department**.
 
-PLANIE ingests consultant technical specifications and drawings (`.pdf`, `.dxf`, `.png`, `.jpg`) and/or MS Project schedules (`.xlsx`, `.csv`, MSPDI `.xml`), benchmarks them against Shimizu's historical SharePoint project data bank, renders an interactive RBAC-filtered estimation dashboard with a **WBS Task Editor**, **AI Genie Assistant**, **Mandatory Human Review Gate**, **Pilot KPI Telemetry**, and **1-Click PowerPoint (.pptx) Deck Export**.
+PLANIE ingests consultant technical specifications and drawings (`.pdf`, `.dxf`, `.png`, `.jpg`) and/or MS Project schedules (`.xlsx`, `.csv`, MSPDI `.xml`), benchmarks them against Shimizu's historical data bank (`weight_coverage` + `<70%` weak-match flagging), runs deterministic Python schedule/equipment/manpower/cost engines, and delivers:
+- Interactive RBAC-filtered dashboard with a **WBS Task Editor** (optimistic locking via `expected_task_version` -> `409 Conflict`)
+- **AI Genie Assistant** with real-time **SSE streaming**, read-only **WBS Tool Calling** (`check_wbs_draft`), `<UNTRUSTED_DOCUMENT_DATA>` prompt-injection delimiters, and **100% open-source local inference** (zero pay-as-you-go cloud billing)
+- **Mandatory Human Review Gate** (no pre-filled approvals or rubber-stamp shortcuts)
+- **Executive Exports:** 1-page A4 **Executive One-Pager PDF** (`reportlab`), **PowerPoint (`.pptx`)**, **Excel (`.xlsx`)** (formula-injection safe), and **MS Project MSPDI (`.xml`)**
+- **Production Scaling Core:** Redis shared rate-limiting/caching, immutable `estimate_versions`, durable `outbox_jobs` worker, and air-gapped 6-service Docker Compose hosting
 
 ---
 
 ## 1. Quick Start & Local Development
 
 ### Prerequisites
-- **Python 3.11+** (`backend/.venv` managed via `uv`)
-- **Node.js 22+** (`%LOCALAPPDATA%\Programs\nodejs` or system `PATH`)
+- **Python 3.12+** (`backend/.venv`)
+- **Node.js 22+** (`frontend/` — fonts bundled locally via `@fontsource/inter` & `@fontsource/plus-jakarta-sans` for air-gapped builds)
 
-### Start Locally (Hybrid Graceful Fallback Mode)
-Without any external API keys, PLANIE boots cleanly using local SQLite, `historical_projects.json`, deterministic rule-based AI Genie, and local JWT demo accounts:
+### Windows 16 GB RAM Laptop Startup
 ```powershell
-# Start Backend + Frontend with Alembic migration check & health wait
+# 1. Optional: Configure 100% local Ollama (qwen2.5:3b + qwen2.5:7b, RAM-safe limits)
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_ollama_16gb.ps1
+
+# (Alternative local SLM runtime: Microsoft Foundry Local)
+# powershell -ExecutionPolicy Bypass -File .\scripts\setup_local_llm.ps1
+
+# 2. Start FastAPI (:8000) + Vite (:5173) with canonical backend\planie.db Alembic check
 powershell -ExecutionPolicy Bypass -File .\scripts\start_planie.ps1
 
-# Reset demo SQLite database safely (backs up existing DB & prints demo logins)
+# 3. Safely reset canonical backend\planie.db (backs up existing DB; warns if legacy root planie.db exists)
 powershell -ExecutionPolicy Bypass -File .\scripts\reset_demo.ps1
 ```
 - **Frontend UI:** http://127.0.0.1:5173
 - **Backend API & Swagger Docs:** http://127.0.0.1:8000/docs
 
-### Offline Local LLM Quickstart (Microsoft Foundry Local)
-Run AI Genie 100% locally on your Windows laptop with zero external API keys or data leaving your machine (weights cache to `%USERPROFILE%\.foundry\cache\models`, outside OneDrive and Git):
-```powershell
-# 1. One-time setup: installs Foundry Local (user scope), caches model, configures backend/.env
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_local_llm.ps1
-
-# 2. Normal startup: automatically syncs Foundry's dynamic localhost port before launching FastAPI
-powershell -ExecutionPolicy Bypass -File .\scripts\start_planie.ps1
+### Google Colab Single-Port Preview (Synthetic Data Only)
+Open [notebooks/planie_colab_preview.ipynb](notebooks/planie_colab_preview.ipynb) in Google Colab (**T4 GPU** runtime) for 1-click live preview with Ollama, Redis, the validated 15-project synthetic benchmark pack (`backend/data/shimizu_benchmarks_15_anonymized.xlsx`), and a `cloudflared` HTTPS tunnel — or run locally on Linux:
+```bash
+./scripts/colab_run_preview.sh
 ```
-See [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md) for model choices (`qwen2.5-0.5b-instruct-generic-cpu:4` vs. `phi-4-mini`), `-SkipFoundryCheck`, and `rule_engine` fallback behavior.
+Serves both the built React SPA (`frontend/dist`) and `/api/*` on port `8000` (`SERVE_FRONTEND_DIST=true`).
 
 ---
 
 ## 2. Demo Credentials & Role-Based Access Control (RBAC)
 
-When `AUTH_MODE=hybrid` or `local`, quick-switch demo cards are displayed on `/login` (password: `planie2026`):
+When `AUTH_MODE=hybrid` or `local` (with `AUTO_LOCAL_SESSION=false` by default), local demo accounts use password `planie2026`:
 
 | Role | Demo Account | Authorized Modes & Guardrails |
 | :--- | :--- | :--- |
-| **Project Manager / Tender PM** | `pm@shimizu-dx.com` (`Demo PM`) | Full access to **PM**, **Construction**, and **Procurement** modes; System Readiness & SharePoint Sync; Assumptions & WBS Task Editor; Human Review Sign-Off; Pilot KPI Summary & CSV Export; Final `.pptx` Export. |
-| **Construction Manager (CM)** | `cm@shimizu-dx.com` (`Demo CM`) | **Construction Mode** only. Commercial cost/margin/cash-flow modules and unit $/m² fields are redacted server-side (`build_dashboard_response()` and AI Genie prompt sanitization). |
-| **Procurement Manager** | `procurement@shimizu-dx.com` (`Demo Procurement`) | **Procurement Mode** only: S-Curve, Monthly Progress Claims, Long-Lead Equipment/Material PO dates & Cash Flow schedule. |
+| **Project Manager / Tender PM** | `pm@shimizu-dx.com` | Full access to **PM**, **Construction**, and **Procurement** modes; System Readiness & SharePoint Sync; Assumptions & WBS Task Editor; Human Review Sign-Off; Pilot KPI Summary & CSV Export; Final `.pptx` & One-Pager `.pdf` Exports. |
+| **Construction Manager (CM)** | `cm@shimizu-dx.com` | **Construction Mode** only. Deny-by-default allowlist (`backend/services/rbac_sanitizer.py`) strips all commercial cost, unit rate (`$/m2`), margin, contingency, and cash-flow fields across dashboard, `/status`, `/chat`, `/chat/stream`, `audit_trail`, `document_snippets`, LLM outputs, `.pptx`, `.xlsx`, and One-Pager `.pdf`. |
+| **Procurement Manager** | `procurement@shimizu-dx.com` | **Procurement Mode** only: S-Curve, Monthly Progress Claims, Long-Lead Equipment/Material PO dates & Cash Flow schedule. |
 
 ---
 
-## 3. Enterprise Configuration & Environment Variables
+## 3. Key Environment Variables & Security Defaults
 
-Copy `.env.example` (or `backend/.env.example`) to `.env`. Never commit `.env` (ignored by `.gitignore`).
+Copy `.env.example` (or `backend/.env.example`) to `.env`. Never commit `.env` or `*.db`.
 
-| Module | Key Environment Variables | Local Fallback Behavior |
+| Module | Key Variables | Default / Policy |
 | :--- | :--- | :--- |
-| **SharePoint / MS Graph** | `SHAREPOINT_TENANT_ID`, `SHAREPOINT_CLIENT_ID`, `SHAREPOINT_CLIENT_SECRET`, `SHAREPOINT_SITE_ID`, `SHAREPOINT_LIST_ID`, `SHAREPOINT_CACHE_TTL_SECONDS`, `LOCAL_BENCHMARK_XLSX_PATH` | Uses OneDrive/local `.xlsx` if `LOCAL_BENCHMARK_XLSX_PATH` is set, else `backend/data/historical_projects.json` (6 Shimizu benchmarks) |
-| **Live AI Genie & Vision** | `LLM_PROVIDER=auto\|azure_openai\|local_llm\|rule_engine`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL` | Public Gemini/OpenAI fallbacks are blocked by enterprise policy (`SEC05`). Degrades cleanly to deterministic engineering rule engine (`rule_engine`). |
-| **Scanned PDF / Drawing OCR** | `OCR_MAX_PAGES`, `OCR_TEXT_DENSITY_THRESHOLD`, `TESSERACT_CMD`, `AZURE_OPENAI_*` (Vision AI) | Selectable text PDFs + DXF parsed natively; scanned PDFs fall back to local Tesseract OCR or gracefully with `ocr_unavailable_fallback`. |
-| **Microsoft Entra ID SSO** | `AUTH_MODE=local\|entra\|hybrid`, `AUTO_LOCAL_SESSION=false`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_AUDIENCE`, `ENTRA_API_SCOPE`, `ENTRA_ROLE_MAP_JSON`, `VITE_ENTRA_*` | Fail-closed when `AUTH_MODE=entra` (local login & demo accounts disabled). In `local`/`hybrid`, local JWT auth is available. |
-| **Database & Migrations** | `DATABASE_URL` (`sqlite:///...` or `postgresql+psycopg://...`), `DB_AUTO_CREATE` | Blank `DATABASE_URL` defaults to `backend/planie.db` SQLite; Docker Compose uses PostgreSQL 16 + Alembic (`upgrade head`). |
-| **HTTP Security** | `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXY_IPS`, `MAX_UPLOAD_MB`, `RATE_LIMIT_LOGIN_PER_MINUTE`, `RATE_LIMIT_CHAT_PER_MINUTE` | Localhost CORS allowlist, trusted-proxy-aware rate limiting, security headers, formula-injection escaping, and project-level ACL (`project_members`). |
+| **Database & Outbox** | `DATABASE_URL`, `DB_AUTO_CREATE`, `OUTBOX_SYNC_FALLBACK`, `REDIS_URL`, `WEB_CONCURRENCY` | Blank `DATABASE_URL` uses canonical `backend/planie.db`. Production multi-worker requires `REDIS_URL` (fail-closed). |
+| **Open-Source AI (`D02` / `G3`)** | `AI_POLICY_MODE=local_only\|enterprise_approved`, `LLM_PROVIDER=auto\|local_llm\|azure_openai\|rule_engine`, `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL`, `LOCAL_VISION_MODEL`, `LLM_NUM_CTX=4096`, `AI_MAX_CONCURRENCY=1`, `AI_KILL_SWITCH=false` | Public Gemini/OpenAI fallbacks are hard-blocked (`SEC05`). Degrades cleanly to `rule_engine`. |
+| **Auth & Security** | `AUTH_MODE=local\|entra\|hybrid`, `AUTO_LOCAL_SESSION=false`, `JWT_SECRET`, `TRUSTED_PROXY_IPS`, `ENTRA_*` | `AUTH_MODE=entra` fails closed without Entra config. `APP_ENV=production` aborts startup on default or `<32`-char `JWT_SECRET`. |
+| **Serving & Data Bank** | `SERVE_FRONTEND_DIST=false`, `SHAREPOINT_*`, `LOCAL_BENCHMARK_XLSX_PATH` | Single-port SPA serving for Colab (`true`) or Nginx (`false`). `weight_coverage` exposed with `<70%` weak-match flag. |
+| **OCR & Vision** | `OCR_MAX_PAGES`, `OCR_TEXT_DENSITY_THRESHOLD`, `TESSERACT_CMD` | Local Tesseract OCR or `LOCAL_VISION_MODEL` (`gemma3:4b`); falls back to `ocr_unavailable_fallback`. |
 
 ---
 
-## 4. Database Migrations (Alembic) & Docker Deployment
-
-```powershell
-# Run Alembic migrations against configured DATABASE_URL
-backend\.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head
-backend\.venv\Scripts\alembic.exe -c backend\alembic.ini check
-
-# Production Docker Compose (PostgreSQL 16 + FastAPI single-worker default + Nginx SPA)
-docker compose up -d --build
-```
-See [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) for Shimizu internal server setup, Microsoft Entra ID App Registration (`PLANIE.PM` / `PLANIE.CM` / `PLANIE.Procurement`), and SharePoint Graph permissions.
-
-> **CI Pipeline:** `.github/workflows/ci.yml` runs `backend-tests` (SQLite, Python 3.12), `backend-postgres16` (PostgreSQL 16 `alembic upgrade head`, full `pytest`, and `pg_dump`/`pg_restore` parity via `backend/scripts/db_reconciliation.py`), and `frontend-build` (`npx tsc --noEmit` + `npm run build`, Node 22) on every push and PR to `main`.
-
----
-
-## 5. Automated Tests & Build Verification
+## 4. On-Premise Docker Compose Hosting (Air-Gapped Linux)
 
 ```bash
-# Backend pytest suite (unit + integration + RBAC + Alembic + PG16 parity + Docker config checks)
-pytest backend/tests -q
+# Staging / local Compose stack (6 isolated services, UI on http://localhost:8080)
+docker compose up -d --build
 
-# Frontend TypeScript & Vite production build
-cd frontend
-npx tsc --noEmit && npm run build
+# Production air-gapped Shimizu Linux stack (pgvector PG16, Redis 7, Ollama, Backend, Worker, Nginx)
+./scripts/load_models_offline.sh /opt/bundles/ollama_models_bundle.tar.gz
+docker compose -f docker-compose.prod.yml up -d --build
+
+# Automated daily backup (pg_dump -Fc + uploads tarball + SHA-256 + 30-day retention)
+./scripts/backup_daily.sh
+```
+Only `frontend` (Nginx 1.27 Alpine with unbuffered SSE location block) exposes a host port. `db`, `redis`, `ai_engine`, `backend`, and `worker` run exclusively on the internal bridge network (`planie_internal`, `internal: true`).
+
+---
+
+## 5. Automated Verification Commands
+
+```bash
+# Backend pytest suite (SQLite + fakeredis + respx mocked Ollama)
+backend/.venv/bin/pytest backend/tests -v
+
+# Alembic schema migration & zero drift check
+alembic -c backend/alembic.ini upgrade head
+
+# Frontend TypeScript & air-gapped Vite build
+cd frontend && npm run build
+
+# Docker Compose validation
+docker compose config && docker compose -f docker-compose.prod.yml config
 ```
 
 ---
 
-## 6. Architecture & Product Documentation
+## 6. Documentation Index
 
-- [docs/PLANIE_v2_PRD.md](docs/PLANIE_v2_PRD.md) — Product Requirements Document (Business KPIs, RBAC Governance Matrix, `FR-01`–`FR-09`, `NFR-01`–`NFR-07`, Dual-Track Roadmap & Risks)
-- [docs/PLANIE_v2_ARCHITECTURE.md](docs/PLANIE_v2_ARCHITECTURE.md) — System & Technical Architecture Document (C4 Diagrams, Service Internals, AI/Estimation/Parser Flows, ERD, Security, API & Env Reference)
-- [docs/OPS01_KNOWN_LIMITS_AND_RUNBOOK.md](docs/OPS01_KNOWN_LIMITS_AND_RUNBOOK.md) — Pilot v1 Known-Limits Sheet, AI Kill-Switch (`LLM_PROVIDER=rule_engine`), Backup/Restore & Rollback Runbook (`OPS01` draft)
-- [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) — Shimizu Enterprise Server, Entra ID SSO & SharePoint Graph Deployment Guide
-- [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md) — Offline Microsoft Foundry Local Setup, Model Cache & Dynamic Port Sync Guide
+- [docs/DEPLOYMENT_SHIMIZU.md](docs/DEPLOYMENT_SHIMIZU.md) — Air-gapped on-premise Linux hosting, TLS, Entra ID SSO, SharePoint Graph, and IT Go-Live Checklist
+- [docs/LOCAL_LLM_SETUP.md](docs/LOCAL_LLM_SETUP.md) — Zero-PAYG Ollama (16 GB Windows), Foundry Local, Google Colab T4, and offline Docker model loading
+- [docs/OPS01_KNOWN_LIMITS_AND_RUNBOOK.md](docs/OPS01_KNOWN_LIMITS_AND_RUNBOOK.md) — Known Limits, AI Kill-Switch & Rollback Runbook
+- [docs/PLANIE_v2_PRD.md](docs/PLANIE_v2_PRD.md) — Product Requirements Document
+- [docs/PLANIE_v2_ARCHITECTURE.md](docs/PLANIE_v2_ARCHITECTURE.md) — System & Technical Architecture Document

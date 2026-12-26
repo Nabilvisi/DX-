@@ -96,7 +96,7 @@ export interface PipelineStatusResponse {
 export interface AssumptionsModel {
   tower_cranes_override: number | null;
   duration_buffer_pct: number;
-  cost_contingency_pct: number;
+  cost_contingency_pct: number | null;
   manpower_productivity_factor: number;
 }
 

@@ -16,6 +16,9 @@ frontend/.env.*
 *.db-shm
 *.sqlite
 *.sqlite3
+planie.db
+backend/planie.db
+planie.backup.*.db
 backup/
 tmp/
 backend/uploads/

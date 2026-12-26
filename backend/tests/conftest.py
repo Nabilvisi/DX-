@@ -3,25 +3,30 @@ from __future__ import annotations
 from collections.abc import Generator
 import os
 from pathlib import Path
-import pytest
-from sqlalchemy import text
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+import pytest
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
+import backend.config as config_mod
 import backend.database as database_mod
 from backend.auth import reset_entra_cache, seed_demo_users
 from backend.config import settings
 from backend.database import Base, build_engine, get_db
 import backend.main as main_mod
 from backend.main import app
-from backend.security import rate_limiter
+import backend.routers.projects_router as projects_router_mod
+from backend.security import rate_limiter, shared_cache
+from backend.services.ai_engine import set_ai_kill_switch
 from backend.services.sharepoint_provider import reset_sharepoint_provider
+import backend.workers.runner as worker_runner_mod
 
 
 @pytest.fixture(autouse=True)
 def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     monkeypatch.setattr(settings, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "AI_POLICY_MODE", "local_only")
+    monkeypatch.setattr(settings, "AI_KILL_SWITCH", False)
     monkeypatch.setattr(settings, "AZURE_OPENAI_ENDPOINT", None)
     monkeypatch.setattr(settings, "AZURE_OPENAI_API_KEY", None)
     monkeypatch.setattr(settings, "AZURE_OPENAI_DEPLOYMENT", None)
@@ -30,11 +35,22 @@ def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
     monkeypatch.setattr(settings, "LOCAL_LLM_BASE_URL", "")
     monkeypatch.setattr(settings, "AUTO_LOCAL_SESSION", True)
     monkeypatch.setattr(settings, "AUTH_MODE", "hybrid")
+    monkeypatch.setattr(settings, "REDIS_URL", "")
+    monkeypatch.setattr(settings, "WEB_CONCURRENCY", 1)
+    monkeypatch.setattr(settings, "OUTBOX_SYNC_FALLBACK", True)
+    set_ai_kill_switch(False)
+    rate_limiter.set_redis_client(None)
+    shared_cache.set_redis_client(None)
     rate_limiter.reset()
+    shared_cache.reset()
     reset_sharepoint_provider()
     reset_entra_cache()
     yield
+    set_ai_kill_switch(False)
+    rate_limiter.set_redis_client(None)
+    shared_cache.set_redis_client(None)
     rate_limiter.reset()
+    shared_cache.reset()
     reset_sharepoint_provider()
     reset_entra_cache()
 
@@ -58,6 +74,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCli
             connect_args={"check_same_thread": False},
             future=True,
         )
+
+        @event.listens_for(test_engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
         Base.metadata.create_all(bind=test_engine)
 
     TestingSessionLocal = sessionmaker(bind=test_engine, autoflush=False, autocommit=False, expire_on_commit=False)
@@ -68,6 +91,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCli
     finally:
         db.close()
 
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config_mod, "UPLOADS_DIR", test_uploads)
+    monkeypatch.setattr(projects_router_mod, "UPLOADS_DIR", test_uploads)
+    monkeypatch.setattr(worker_runner_mod, "UPLOADS_DIR", test_uploads)
     monkeypatch.setattr(settings, "DB_AUTO_CREATE", False)
     monkeypatch.setattr(main_mod, "engine", test_engine)
     monkeypatch.setattr(main_mod, "SessionLocal", TestingSessionLocal)

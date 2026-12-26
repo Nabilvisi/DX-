@@ -1,0 +1,155 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - planie_pg_data:/var/lib/postgresql/data
+    networks:
+      - planie_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - planie_redis_data:/data
+    networks:
+      - planie_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ai_engine:
+    image: ollama/ollama:latest
+    restart: always
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_KEEP_ALIVE: "30m"
+      OLLAMA_NUM_PARALLEL: "4"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - planie_internal
+    # Enable on Shimizu GPU staging/production host with NVIDIA Container Toolkit:
+    # profiles: ["gpu"]
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    restart: always
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: production
+      DB_AUTO_CREATE: "false"
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_LLM_BASE_URL: http://ai_engine:11434/v1
+      OUTBOX_SYNC_FALLBACK: "false"
+      AI_POLICY_MODE: local_only
+      AUTO_LOCAL_SESSION: "false"
+      SERVE_FRONTEND_DIST: "false"
+    volumes:
+      - planie_uploads:/app/backend/uploads
+    networks:
+      - planie_internal
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai_engine:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["python", "-m", "backend.workers.runner"]
+    restart: always
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: production
+      DB_AUTO_CREATE: "false"
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_LLM_BASE_URL: http://ai_engine:11434/v1
+      OUTBOX_SYNC_FALLBACK: "false"
+      AI_POLICY_MODE: local_only
+    volumes:
+      - planie_uploads:/app/backend/uploads
+    networks:
+      - planie_internal
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_ENTRA_CLIENT_ID: ${VITE_ENTRA_CLIENT_ID}
+        VITE_ENTRA_TENANT_ID: ${VITE_ENTRA_TENANT_ID}
+        VITE_ENTRA_API_SCOPE: ${VITE_ENTRA_API_SCOPE}
+    restart: always
+    ports:
+      - "80:80"
+      # Uncomment after mounting internal TLS certificates below:
+      # - "443:443"
+    # volumes:
+    #   - ./certs/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
+    #   - ./certs/privkey.pem:/etc/nginx/certs/privkey.pem:ro
+    networks:
+      - planie_internal
+      - planie_ingress
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  planie_internal:
+    driver: bridge
+    internal: true
+  planie_ingress:
+    driver: bridge
+
+volumes:
+  planie_pg_data:
+  planie_redis_data:
+  planie_uploads:
+  ollama_models:
