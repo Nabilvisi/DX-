@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Award, CheckCircle2, X } from "lucide-react";
 import { api } from "../api/client";
+import { useAuth } from "../context/AuthContext";
 import type { PilotRoleType, ProjectDashboardResponse } from "../types/planie";
 
 interface Props {
@@ -18,8 +19,20 @@ export const PilotFeedbackModal: React.FC<Props> = ({
   defaultName,
   onSubmitted,
 }) => {
+  const { user } = useAuth();
+  const userRole = user?.role || "pm";
+  const isCm = userRole === "cm" || data.cost_restricted;
+  const isProcurement = userRole === "procurement";
+  const isDraft = data.review_status !== "approved";
+
+  const defaultPilotRole: PilotRoleType = isCm
+    ? "cm"
+    : isProcurement
+    ? "procurement"
+    : "pm";
+
   const [reviewerName, setReviewerName] = useState(defaultName);
-  const [reviewerRole, setReviewerRole] = useState<PilotRoleType>("pm");
+  const [reviewerRole, setReviewerRole] = useState<PilotRoleType>(defaultPilotRole);
   const [accuracy, setAccuracy] = useState<number>(5);
   const [usability, setUsability] = useState<number>(5);
   const [costVariance, setCostVariance] = useState<string>("4.5");
@@ -27,6 +40,14 @@ export const PilotFeedbackModal: React.FC<Props> = ({
   const [comments, setComments] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setReviewerRole(defaultPilotRole);
+      setReviewerName(defaultName);
+      setError(null);
+    }
+  }, [open, defaultPilotRole, defaultName]);
 
   if (!open) return null;
 
@@ -53,8 +74,13 @@ export const PilotFeedbackModal: React.FC<Props> = ({
         accuracy_score_1_to_5: accuracy,
         usability_score_1_to_5: usability,
         baseline_manual_hours: parsedBaseline,
-        estimated_cost_variance_pct: costVariance.trim() ? Number(costVariance) : null,
+        estimated_cost_variance_pct: isCm
+          ? null
+          : costVariance.trim()
+          ? Number(costVariance)
+          : null,
         comments,
+        is_uat_draft: isDraft,
       });
       onSubmitted();
       onClose();
@@ -72,7 +98,16 @@ export const PilotFeedbackModal: React.FC<Props> = ({
           <div className="flex items-center gap-2.5">
             <Award className="w-5 h-5 text-cyan-400" />
             <div>
-              <h3 className="text-base font-bold">Pilot &amp; IED Evaluation Feedback</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold">
+                  {isDraft ? "UAT Draft Feedback" : "Pilot & IED Evaluation Feedback"}
+                </h3>
+                {isDraft && (
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-300/40">
+                    Draft Run
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-300">
                 Shimizu Engineering Pilot Telemetry (First-Output vs. Review-Ready Draft)
               </p>
@@ -141,19 +176,28 @@ export const PilotFeedbackModal: React.FC<Props> = ({
               <label className="block text-xs font-bold text-slate-700 mb-1">Pilot Role</label>
               <select
                 value={reviewerRole}
+                disabled={isCm || isProcurement}
                 onChange={(e) => setReviewerRole(e.target.value as PilotRoleType)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-600"
               >
-                <option value="pm">Project Manager (PM)</option>
-                <option value="tender_pm">Tender Project Manager</option>
-                <option value="dept_head">Engineering Dept. Head</option>
-                <option value="management">Shimizu Management</option>
-                <option value="ied">International Eng. Division (IED)</option>
+                {isCm ? (
+                  <option value="cm">Construction Manager (CM)</option>
+                ) : isProcurement ? (
+                  <option value="procurement">Procurement Lead</option>
+                ) : (
+                  <>
+                    <option value="pm">Project Manager (PM)</option>
+                    <option value="tender_pm">Tender Project Manager</option>
+                    <option value="dept_head">Engineering Dept. Head</option>
+                    <option value="management">Shimizu Management</option>
+                    <option value="ied">International Eng. Division (IED)</option>
+                  </>
+                )}
               </select>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className={`grid ${isCm ? "grid-cols-2" : "grid-cols-3"} gap-3`}>
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Accuracy (1–5)</label>
               <select
@@ -178,16 +222,18 @@ export const PilotFeedbackModal: React.FC<Props> = ({
                 ))}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Cost Var. (%)</label>
-              <input
-                type="number"
-                step="0.5"
-                value={costVariance}
-                onChange={(e) => setCostVariance(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs tabular-nums"
-              />
-            </div>
+            {!isCm && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Cost Var. (%)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={costVariance}
+                  onChange={(e) => setCostVariance(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs tabular-nums"
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -217,7 +263,13 @@ export const PilotFeedbackModal: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>{submitting ? "Submitting..." : "Submit Pilot Feedback"}</span>
+              <span>
+                {submitting
+                  ? "Submitting..."
+                  : isDraft
+                  ? "Submit UAT Feedback"
+                  : "Submit Pilot Feedback"}
+              </span>
             </button>
           </div>
         </form>

@@ -3,6 +3,7 @@ import type {
   AuthConfigResponse,
   BenchmarkExcelUploadResponse,
   BenchmarkSyncResponse,
+  ChangePasswordResponse,
   ChatCitation,
   ChatHistoryResponse,
   ChatMessageItem,
@@ -17,6 +18,7 @@ import type {
   ProjectTaskRow,
   ProjectTasksResponse,
   ReviewChecklistModel,
+  SystemMetricsResponse,
   SystemReadinessResponse,
   TokenResponse,
   UserInfo,
@@ -109,7 +111,19 @@ export const api = {
 
   getMe: () => apiFetch<UserInfo>("/api/auth/me"),
 
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<ChangePasswordResponse>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    }),
+
   getSystemReadiness: () => apiFetch<SystemReadinessResponse>("/api/system/readiness"),
+
+  getSystemMetrics: (windowHours = 24) =>
+    apiFetch<SystemMetricsResponse>(`/api/system/metrics?window_hours=${windowHours}`),
 
   testLlmConnection: () =>
     apiFetch<LlmTestResponse>("/api/system/test-llm", { method: "POST" }),

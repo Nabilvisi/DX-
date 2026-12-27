@@ -1,0 +1,19 @@
+{
+  "name": "PLANIE v2.0 — Shimizu Technical Estimation",
+  "short_name": "PLANIE",
+  "description": "One-Click AI-Powered Technical Estimation Platform (Air-Gapped Local AI)",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F4F7FA",
+  "theme_color": "#0B1B3A",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/planie-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

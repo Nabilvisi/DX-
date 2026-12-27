@@ -51,55 +51,83 @@ PRESET_METADATA: dict[str, dict[str, Any]] = {
 }
 
 INDUSTRIAL_PLANT_TASKS: list[dict[str, Any]] = [
-    {"wbs": "1.1", "name": "Site Grading, Perimeter Fencing & Temporary Facilities", "phase": "Substructure", "days": 20, "start": "2026-06-01", "finish": "2026-06-26", "pct": 100, "res": "CSA"},
-    {"wbs": "1.2", "name": "PCa Spun Foundation Piling & Pile Cap Excavation", "phase": "Substructure", "days": 45, "start": "2026-06-15", "finish": "2026-08-14", "pct": 100, "res": "CSA"},
-    {"wbs": "1.3", "name": "Heavy Machine Foundations, Pit Basements & Tie Beams", "phase": "Substructure", "days": 40, "start": "2026-07-20", "finish": "2026-09-11", "pct": 90, "res": "CSA"},
-    {"wbs": "1.4", "name": "Underground Process Piping & Retention Sump Tanks", "phase": "Substructure", "days": 35, "start": "2026-08-10", "finish": "2026-09-25", "pct": 75, "res": "MEP"},
-    {"wbs": "2.1", "name": "PEB Structural Steel Columns & Long-Span Truss Fabrication", "phase": "Superstructure", "days": 65, "start": "2026-06-22", "finish": "2026-09-18", "pct": 95, "res": "Steel"},
-    {"wbs": "2.2", "name": "Main Production Hall Structural Steel Erection (Zone A-B)", "phase": "Superstructure", "days": 55, "start": "2026-09-01", "finish": "2026-11-16", "pct": 55, "res": "Steel"},
-    {"wbs": "2.3", "name": "2-Storey Office Annex RC Frame & Composite Deck Slabs", "phase": "Superstructure", "days": 45, "start": "2026-09-21", "finish": "2026-11-20", "pct": 40, "res": "CSA"},
-    {"wbs": "2.4", "name": "Laser-Screed Superflat Industrial Floor Slab Pour", "phase": "Superstructure", "days": 40, "start": "2026-11-02", "finish": "2026-12-25", "pct": 10, "res": "CSA"},
-    {"wbs": "2.5", "name": "20T Overhead EOT Gantry Crane Rail & Girder Installation", "phase": "Superstructure", "days": 30, "start": "2026-11-16", "finish": "2026-12-25", "pct": 0, "res": "Steel"},
-    {"wbs": "3.1", "name": "Insulated PIR Metal Roof Sheeting & Skylight Monitors", "phase": "Facade", "days": 42, "start": "2026-10-19", "finish": "2026-12-15", "pct": 25, "res": "Facade"},
-    {"wbs": "3.2", "name": "Insulated Sandwich Wall Cladding, Louvers & Dock Doors", "phase": "Facade", "days": 45, "start": "2026-11-09", "finish": "2027-01-08", "pct": 10, "res": "Facade"},
-    {"wbs": "4.1", "name": "20kV Substation Switchgear, Transformers & Busbar Trunking", "phase": "Finishing", "days": 60, "start": "2026-12-01", "finish": "2027-02-22", "pct": 0, "res": "MEP"},
-    {"wbs": "4.2", "name": "Cleanroom AHU, Process Exhaust Scrubbers & Chiller Plant", "phase": "Finishing", "days": 70, "start": "2026-12-14", "finish": "2027-03-19", "pct": 0, "res": "MEP"},
-    {"wbs": "4.3", "name": "Compressed Air, Process Chilled Water & Sprinkler Header Loop", "phase": "Finishing", "days": 65, "start": "2027-01-04", "finish": "2027-04-02", "pct": 0, "res": "MEP"},
-    {"wbs": "4.4", "name": "Epoxy ESD Flooring, Partitioning & Office Fit-Out", "phase": "Finishing", "days": 55, "start": "2027-02-15", "finish": "2027-04-30", "pct": 0, "res": "CSA"},
-    {"wbs": "4.5", "name": "External Asphalt Roads, Truck Apron & Drainage Works", "phase": "Finishing", "days": 45, "start": "2027-03-15", "finish": "2027-05-14", "pct": 0, "res": "CSA"},
-    {"wbs": "4.6", "name": "Utility Energization, Cleanroom Balancing & Plant Handover", "phase": "Finishing", "days": 40, "start": "2027-05-10", "finish": "2027-07-02", "pct": 0, "res": "MEP"},
+    {"wbs": "1.1", "name": "Site Grading, Perimeter Fencing & Temporary Facilities", "phase": "Substructure", "days": 20, "start": "2026-06-01", "finish": "2026-06-26", "preds": "", "pct": 100, "res": "CSA"},
+    {"wbs": "1.2", "name": "PCa Spun Foundation Piling & Pile Cap Excavation", "phase": "Substructure", "days": 45, "start": "2026-06-15", "finish": "2026-08-14", "preds": "1SS+10d", "pct": 100, "res": "CSA"},
+    {"wbs": "1.3", "name": "Heavy Machine Foundations, Pit Basements & Tie Beams", "phase": "Substructure", "days": 40, "start": "2026-07-20", "finish": "2026-09-11", "preds": "2SS+20d", "pct": 90, "res": "CSA"},
+    {"wbs": "1.4", "name": "Underground Process Piping, Retention Sump Tanks & Substructure TOP", "phase": "Substructure", "days": 35, "start": "2026-08-10", "finish": "2026-09-25", "preds": "3SS+15d", "pct": 75, "res": "MEP"},
+    {"wbs": "2.1", "name": "PEB Structural Steel Columns & Long-Span Truss Fabrication", "phase": "Superstructure", "days": 65, "start": "2026-06-22", "finish": "2026-09-18", "preds": "1SS+15d", "pct": 95, "res": "Steel"},
+    {"wbs": "2.2", "name": "Main Production Hall Structural Steel Erection (Zone A-B)", "phase": "Superstructure", "days": 55, "start": "2026-09-01", "finish": "2026-11-16", "preds": "3FS-10d;5FS-12d", "pct": 55, "res": "Steel"},
+    {"wbs": "2.3", "name": "2-Storey Office Annex RC Frame & Composite Deck Slabs", "phase": "Superstructure", "days": 45, "start": "2026-09-21", "finish": "2026-11-20", "preds": "4FS-4d", "pct": 40, "res": "CSA"},
+    {"wbs": "2.4", "name": "Laser-Screed Superflat Industrial Floor Slab Pour", "phase": "Superstructure", "days": 40, "start": "2026-11-02", "finish": "2026-12-25", "preds": "6FS-10d", "pct": 10, "res": "CSA"},
+    {"wbs": "2.5", "name": "20T Overhead EOT Gantry Crane Rail & Superstructure Topping Out", "phase": "Superstructure", "days": 30, "start": "2026-11-16", "finish": "2026-12-25", "preds": "6", "pct": 0, "res": "Steel"},
+    {"wbs": "3.1", "name": "Insulated PIR Metal Roof Sheeting & Skylight Monitors", "phase": "Facade", "days": 42, "start": "2026-10-19", "finish": "2026-12-15", "preds": "6SS+30d", "pct": 25, "res": "Facade"},
+    {"wbs": "3.2", "name": "Insulated Sandwich Wall Cladding, Louvers & Dock Doors", "phase": "Facade", "days": 45, "start": "2026-11-09", "finish": "2027-01-08", "preds": "10SS+15d", "pct": 10, "res": "Facade"},
+    {"wbs": "4.1", "name": "20kV Substation Switchgear, Transformers & Busbar Trunking", "phase": "Finishing", "days": 60, "start": "2026-12-01", "finish": "2027-02-22", "preds": "7", "pct": 0, "res": "MEP"},
+    {"wbs": "4.2", "name": "Cleanroom AHU, Process Exhaust Scrubbers & Chiller Plant", "phase": "Finishing", "days": 70, "start": "2026-12-14", "finish": "2027-03-19", "preds": "8FS-8d;10", "pct": 0, "res": "MEP"},
+    {"wbs": "4.3", "name": "Compressed Air, Process Chilled Water & Sprinkler Header Loop", "phase": "Finishing", "days": 65, "start": "2027-01-04", "finish": "2027-04-02", "preds": "9;11FS-4d", "pct": 0, "res": "MEP"},
+    {"wbs": "4.4", "name": "Epoxy ESD Flooring, Partitioning & Office Fit-Out", "phase": "Finishing", "days": 55, "start": "2027-02-15", "finish": "2027-04-30", "preds": "11;12FS-5d", "pct": 0, "res": "CSA"},
+    {"wbs": "4.5", "name": "External Asphalt Roads, Truck Apron & Drainage Works", "phase": "Finishing", "days": 45, "start": "2027-03-15", "finish": "2027-05-14", "preds": "13FS-10d", "pct": 0, "res": "CSA"},
+    {"wbs": "4.6", "name": "Utility Energization, Testing & Commissioning & Plant Handover", "phase": "Finishing", "days": 40, "start": "2027-05-10", "finish": "2027-07-02", "preds": "14;15;16", "pct": 0, "res": "MEP"},
 ]
 
 MIXED_USE_COMPLEX_TASKS: list[dict[str, Any]] = [
-    {"wbs": "1.1", "name": "Site Logistics, Hoarding & Utilities Diversion", "phase": "Substructure", "days": 30, "start": "2026-06-01", "finish": "2026-07-10", "pct": 100, "res": "CSA"},
-    {"wbs": "1.2", "name": "800mm Diaphragm Wall & King Post Piles (4 Basements)", "phase": "Substructure", "days": 80, "start": "2026-06-22", "finish": "2026-10-09", "pct": 100, "res": "CSA"},
-    {"wbs": "1.3", "name": "Deep Bored Foundation Piling Inside Site Footprint", "phase": "Substructure", "days": 70, "start": "2026-07-20", "finish": "2026-10-23", "pct": 95, "res": "CSA"},
-    {"wbs": "1.4", "name": "Top-Down Excavation Level B1 to B4 & Strutting", "phase": "Substructure", "days": 95, "start": "2026-10-12", "finish": "2027-02-19", "pct": 70, "res": "CSA"},
-    {"wbs": "1.5", "name": "Mass Mat Foundation & Basement B4-B1 Slab Castings", "phase": "Substructure", "days": 75, "start": "2027-01-18", "finish": "2027-04-30", "pct": 45, "res": "CSA"},
-    {"wbs": "2.1", "name": "3x Luffing Jib Tower Cranes Erection & Load Test", "phase": "Superstructure", "days": 20, "start": "2027-02-15", "finish": "2027-03-12", "pct": 100, "res": "CSA"},
-    {"wbs": "2.2", "name": "6-Level Retail Podium Composite Frame & Transfer Girders", "phase": "Superstructure", "days": 90, "start": "2027-04-05", "finish": "2027-08-06", "pct": 30, "res": "Steel"},
-    {"wbs": "2.3", "name": "Tower Core Wall Jumpform Cycle L7-L24", "phase": "Superstructure", "days": 110, "start": "2027-06-14", "finish": "2027-11-12", "pct": 15, "res": "CSA"},
-    {"wbs": "2.4", "name": "Tower Post-Tensioned Floor Slabs L7-L24", "phase": "Superstructure", "days": 105, "start": "2027-07-12", "finish": "2027-12-03", "pct": 0, "res": "CSA"},
-    {"wbs": "2.5", "name": "Tower Core Wall & Slabs L25-L38 + Crown Structure", "phase": "Superstructure", "days": 120, "start": "2027-11-15", "finish": "2028-04-28", "pct": 0, "res": "CSA"},
-    {"wbs": "3.1", "name": "Retail Podium Double-Height Spider Glazing & Skylight", "phase": "Facade", "days": 70, "start": "2027-09-06", "finish": "2027-12-10", "pct": 0, "res": "Facade"},
-    {"wbs": "3.2", "name": "Tower Unitized Curtain Wall L7-L24", "phase": "Facade", "days": 95, "start": "2027-10-18", "finish": "2028-02-25", "pct": 0, "res": "Facade"},
-    {"wbs": "3.3", "name": "Tower Unitized Curtain Wall L25-Crown & Acoustic Fins", "phase": "Facade", "days": 85, "start": "2028-02-07", "finish": "2028-06-02", "pct": 0, "res": "Facade"},
-    {"wbs": "4.1", "name": "Basement Utility Plantrooms, Cisterns & STP Piping", "phase": "Finishing", "days": 90, "start": "2027-05-10", "finish": "2027-09-10", "pct": 0, "res": "MEP"},
-    {"wbs": "4.2", "name": "Retail Mall MEP Rough-In, Escalators & Atrium Smoke Control", "phase": "Finishing", "days": 110, "start": "2027-08-23", "finish": "2028-01-21", "pct": 0, "res": "MEP"},
-    {"wbs": "4.3", "name": "Tower HVAC Risers, 20kV Substation & 3x 2000kVA Gensets", "phase": "Finishing", "days": 120, "start": "2027-11-01", "finish": "2028-04-14", "pct": 0, "res": "MEP"},
-    {"wbs": "4.4", "name": "High-Speed Office & Hotel Elevator Banks Installation", "phase": "Finishing", "days": 115, "start": "2027-12-06", "finish": "2028-05-12", "pct": 0, "res": "MEP"},
-    {"wbs": "4.5", "name": "Retail Atrium Stone Flooring & Back-of-House Fit-Out", "phase": "Finishing", "days": 95, "start": "2028-01-17", "finish": "2028-05-26", "pct": 0, "res": "CSA"},
-    {"wbs": "4.6", "name": "Tower Floors & Executive Sky Lobby Architectural Fit-Out", "phase": "Finishing", "days": 100, "start": "2028-03-06", "finish": "2028-07-21", "pct": 0, "res": "CSA"},
-    {"wbs": "4.7", "name": "Integrated Life Safety Testing, Authority Inspection & TOP", "phase": "Finishing", "days": 55, "start": "2028-06-26", "finish": "2028-09-08", "pct": 0, "res": "MEP"},
+    {"wbs": "1.1", "name": "Site Logistics, Hoarding & Utilities Diversion", "phase": "Substructure", "days": 30, "start": "2026-06-01", "finish": "2026-07-10", "preds": "", "pct": 100, "res": "CSA"},
+    {"wbs": "1.2", "name": "800mm Diaphragm Wall & King Post Piles (4 Basements)", "phase": "Substructure", "days": 80, "start": "2026-06-22", "finish": "2026-10-09", "preds": "1SS+15d", "pct": 100, "res": "CSA"},
+    {"wbs": "1.3", "name": "Deep Bored Foundation Piling Inside Site Footprint", "phase": "Substructure", "days": 70, "start": "2026-07-20", "finish": "2026-10-23", "preds": "2SS+20d", "pct": 95, "res": "CSA"},
+    {"wbs": "1.4", "name": "Top-Down Excavation Level B1 to B4 & Strutting", "phase": "Substructure", "days": 95, "start": "2026-10-12", "finish": "2027-02-19", "preds": "2;3FS-10d", "pct": 70, "res": "CSA"},
+    {"wbs": "1.5", "name": "Mass Mat Foundation, Basement B4-B1 Slabs & Substructure TOP", "phase": "Substructure", "days": 75, "start": "2027-01-18", "finish": "2027-04-30", "preds": "4FS-20d", "pct": 45, "res": "CSA"},
+    {"wbs": "2.1", "name": "3x Luffing Jib Tower Cranes Erection & Load Test", "phase": "Superstructure", "days": 20, "start": "2027-02-15", "finish": "2027-03-12", "preds": "4", "pct": 100, "res": "CSA"},
+    {"wbs": "2.2", "name": "6-Level Retail Podium Composite Frame & Transfer Girders", "phase": "Superstructure", "days": 90, "start": "2027-04-05", "finish": "2027-08-06", "preds": "5FS-15d;6", "pct": 30, "res": "Steel"},
+    {"wbs": "2.3", "name": "Tower Core Wall Jumpform Cycle L7-L24", "phase": "Superstructure", "days": 110, "start": "2027-06-14", "finish": "2027-11-12", "preds": "7SS+40d", "pct": 15, "res": "CSA"},
+    {"wbs": "2.4", "name": "Tower Post-Tensioned Floor Slabs L7-L24", "phase": "Superstructure", "days": 105, "start": "2027-07-12", "finish": "2027-12-03", "preds": "8SS+20d", "pct": 0, "res": "CSA"},
+    {"wbs": "2.5", "name": "Tower Core Wall, Slabs L25-L38 Crown & Superstructure Topping Out", "phase": "Superstructure", "days": 120, "start": "2027-11-15", "finish": "2028-04-28", "preds": "8;9FS-12d", "pct": 0, "res": "CSA"},
+    {"wbs": "3.1", "name": "Retail Podium Double-Height Spider Glazing & Skylight", "phase": "Facade", "days": 70, "start": "2027-09-06", "finish": "2027-12-10", "preds": "7", "pct": 0, "res": "Facade"},
+    {"wbs": "3.2", "name": "Tower Unitized Curtain Wall L7-L24", "phase": "Facade", "days": 95, "start": "2027-10-18", "finish": "2028-02-25", "preds": "9SS+60d", "pct": 0, "res": "Facade"},
+    {"wbs": "3.3", "name": "Tower Unitized Curtain Wall L25-Crown & Acoustic Fins", "phase": "Facade", "days": 85, "start": "2028-02-07", "finish": "2028-06-02", "preds": "12FS-12d;10SS+50d", "pct": 0, "res": "Facade"},
+    {"wbs": "4.1", "name": "Basement Utility Plantrooms, Cisterns & STP Piping", "phase": "Finishing", "days": 90, "start": "2027-05-10", "finish": "2027-09-10", "preds": "5", "pct": 0, "res": "MEP"},
+    {"wbs": "4.2", "name": "Retail Mall MEP Rough-In, Escalators & Atrium Smoke Control", "phase": "Finishing", "days": 110, "start": "2027-08-23", "finish": "2028-01-21", "preds": "7;14SS+65d", "pct": 0, "res": "MEP"},
+    {"wbs": "4.3", "name": "Tower HVAC Risers, 20kV Substation & 3x 2000kVA Gensets", "phase": "Finishing", "days": 120, "start": "2027-11-01", "finish": "2028-04-14", "preds": "14;8FS-8d", "pct": 0, "res": "MEP"},
+    {"wbs": "4.4", "name": "High-Speed Office & Hotel Elevator Banks Installation", "phase": "Finishing", "days": 115, "start": "2027-12-06", "finish": "2028-05-12", "preds": "9", "pct": 0, "res": "MEP"},
+    {"wbs": "4.5", "name": "Retail Atrium Stone Flooring & Back-of-House Fit-Out", "phase": "Finishing", "days": 95, "start": "2028-01-17", "finish": "2028-05-26", "preds": "11;15FS-4d", "pct": 0, "res": "CSA"},
+    {"wbs": "4.6", "name": "Tower Floors & Executive Sky Lobby Architectural Fit-Out", "phase": "Finishing", "days": 100, "start": "2028-03-06", "finish": "2028-07-21", "preds": "12;16SS+80d", "pct": 0, "res": "CSA"},
+    {"wbs": "4.7", "name": "Integrated Testing & Commissioning, Authority Inspection & TOP", "phase": "Finishing", "days": 55, "start": "2028-06-26", "finish": "2028-09-08", "preds": "13;17;18;19FS-18d", "pct": 0, "res": "MEP"},
 ]
 
 
 def _tasks_to_csv_bytes(rows: list[dict[str, Any]]) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Task_ID", "WBS", "Task_Name", "Phase", "Duration_Days", "Start_Date", "Finish_Date", "Predecessors", "Percent_Complete", "Resource_Group"])
+    writer.writerow(
+        [
+            "Task_ID",
+            "WBS",
+            "Task_Name",
+            "Phase",
+            "Duration_Days",
+            "Start_Date",
+            "Finish_Date",
+            "Predecessors",
+            "Percent_Complete",
+            "Resource_Group",
+            "Calendar_Name",
+        ]
+    )
     for idx, r in enumerate(rows, start=1):
-        writer.writerow([idx, r["wbs"], r["name"], r["phase"], r["days"], r["start"], r["finish"], "", r["pct"], r["res"]])
+        writer.writerow(
+            [
+                idx,
+                r["wbs"],
+                r["name"],
+                r["phase"],
+                r["days"],
+                r["start"],
+                r["finish"],
+                r.get("preds", ""),
+                r["pct"],
+                r["res"],
+                r.get("calendar", "Shimizu Standard 6-Day"),
+            ]
+        )
     return buf.getvalue().encode("utf-8")
 
 

@@ -1484,12 +1484,18 @@ def submit_pilot_feedback(
     if not proj:
         raise HTTPException(status_code=404, detail="Project estimation run not found.")
     ensure_project_access(db, proj, current_user)
-    if current_user.role != "pm":
+    allowed_roles_by_user: dict[str, set[str]] = {
+        "pm": {"pm", "tender_pm", "dept_head", "management", "ied"},
+        "cm": {"cm"},
+        "procurement": {"procurement"},
+    }
+    allowed_reviewer_roles = allowed_roles_by_user.get(current_user.role, set())
+    if payload.reviewer_role not in allowed_reviewer_roles:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Project Managers / authorized reviewers may submit pilot evaluation feedback.",
+            detail="Reviewer role is not permitted for your account role.",
         )
-    if proj.review_status != "approved":
+    if proj.review_status != "approved" and not payload.is_uat_draft:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Mandatory PM Human Review Sign-Off must be approved before submitting pilot evaluation feedback.",
@@ -1501,6 +1507,11 @@ def submit_pilot_feedback(
         if payload.human_review_minutes is not None
         else round(max(1.0, float(proj.human_review_seconds or 60.0) / 60.0), 2)
     )
+    cost_var = None if current_user.role == "cm" else payload.estimated_cost_variance_pct
+    raw_comments = payload.comments.strip()
+    is_draft_uat = bool(payload.is_uat_draft and proj.review_status != "approved")
+    if is_draft_uat and not raw_comments.startswith("[UAT-DRAFT]"):
+        raw_comments = f"[UAT-DRAFT] {raw_comments}".strip()
 
     fb = PilotFeedback(
         project_id=proj.id,
@@ -1512,20 +1523,21 @@ def submit_pilot_feedback(
         baseline_manual_hours=float(payload.baseline_manual_hours),
         accuracy_score_1_to_5=int(payload.accuracy_score_1_to_5),
         usability_score_1_to_5=int(payload.usability_score_1_to_5),
-        estimated_cost_variance_pct=payload.estimated_cost_variance_pct,
-        comments=payload.comments.strip(),
+        estimated_cost_variance_pct=cost_var,
+        comments=raw_comments,
     )
     db.add(fb)
     _record_audit(
         db,
         proj.id,
         current_user,
-        "PILOT_FEEDBACK_SUBMITTED",
+        "UAT_DRAFT_FEEDBACK_SUBMITTED" if is_draft_uat else "PILOT_FEEDBACK_SUBMITTED",
         {
             "reviewer_name": fb.reviewer_name,
             "reviewer_role": fb.reviewer_role,
             "accuracy_score_1_to_5": fb.accuracy_score_1_to_5,
             "usability_score_1_to_5": fb.usability_score_1_to_5,
+            "is_uat_draft": is_draft_uat,
         },
     )
     db.commit()
@@ -1540,7 +1552,7 @@ def submit_pilot_feedback(
         baseline_manual_hours=fb.baseline_manual_hours,
         accuracy_score_1_to_5=fb.accuracy_score_1_to_5,
         usability_score_1_to_5=fb.usability_score_1_to_5,
-        estimated_cost_variance_pct=fb.estimated_cost_variance_pct,
+        estimated_cost_variance_pct=None if current_user.role == "cm" else fb.estimated_cost_variance_pct,
         comments=fb.comments,
         created_at=fb.created_at,
     )

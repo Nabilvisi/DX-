@@ -359,33 +359,33 @@ export const DashboardPage: React.FC = () => {
               </button>
             )}
 
-            {/* Pilot Telemetry Group */}
-            {(data.can_edit_assumptions || isApproved) && (
-              <div className="inline-flex items-center rounded-lg bg-white/10 border border-white/15 overflow-hidden">
-                {data.can_edit_assumptions && (
-                  <button
-                    type="button"
-                    onClick={() => setPilotSummaryOpen(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-cyan-200 hover:bg-white/10 transition"
-                    title="View Pilot KPI Scorecard & Export CSV"
-                  >
-                    <BarChart3 className="w-3.5 h-3.5" />
-                    <span>Pilot KPI</span>
-                  </button>
-                )}
-                {isApproved && (
-                  <button
-                    type="button"
-                    onClick={() => setPilotFeedbackOpen(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-teal-200 hover:bg-white/10 border-l border-white/15 transition"
-                    title="Submit Pilot & IED Usability Evaluation"
-                  >
-                    <Award className="w-3.5 h-3.5" />
-                    <span>Pilot Feedback</span>
-                  </button>
-                )}
-              </div>
-            )}
+            {/* Pilot & UAT Telemetry Group */}
+            <div className="inline-flex items-center rounded-lg bg-white/10 border border-white/15 overflow-hidden">
+              {data.can_edit_assumptions && (
+                <button
+                  type="button"
+                  onClick={() => setPilotSummaryOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-cyan-200 hover:bg-white/10 transition border-r border-white/15"
+                  title="View Pilot KPI Scorecard & Export CSV"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Pilot KPI</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPilotFeedbackOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-teal-200 hover:bg-white/10 transition"
+                title={
+                  isApproved
+                    ? "Submit Pilot & IED Usability Evaluation"
+                    : "Submit UAT Draft Feedback"
+                }
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>{isApproved ? "Pilot Feedback" : "UAT Feedback"}</span>
+              </button>
+            </div>
 
             {/* AI Review Chatbot Toggle */}
             <button
@@ -537,7 +537,7 @@ export const DashboardPage: React.FC = () => {
       )}
 
       {/* Main Dashboard Workspace */}
-      <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
+      <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-5 pb-24 sm:pb-20 space-y-5 flex-1">
         {/* Top 4 KPI Summary Strip */}
         <KpiStrip data={data} />
 
@@ -670,10 +670,11 @@ export const DashboardPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setChatOpen(true)}
-          className="fixed bottom-5 right-5 z-30 px-4 py-3 rounded-full bg-[#0B1B3A] hover:bg-[#132B5E] text-white shadow-xl border border-cyan-400/40 flex items-center gap-2 text-xs font-extrabold transition"
+          className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-30 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-full bg-[#0B1B3A] hover:bg-[#132B5E] text-white shadow-xl border border-cyan-400/40 flex items-center gap-2 text-xs font-extrabold transition"
         >
-          <MessageSquareText className="w-4 h-4 text-cyan-400" />
-          <span>Ask PLANIE Genie</span>
+          <MessageSquareText className="w-4 h-4 text-cyan-400 shrink-0" />
+          <span className="sm:hidden">Ask Genie</span>
+          <span className="hidden sm:inline">Ask PLANIE Genie</span>
         </button>
       )}
 
