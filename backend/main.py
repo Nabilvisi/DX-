@@ -67,6 +67,8 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await chat_router.aclose_chat_http_client()
+
 
 app = FastAPI(
     title=settings.APP_NAME,

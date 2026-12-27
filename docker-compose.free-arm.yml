@@ -1,0 +1,55 @@
+services:
+  ai_engine:
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_KEEP_ALIVE: "30m"
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: "q8_0"
+
+  backend:
+    environment:
+      APP_ENV: production
+      WEB_CONCURRENCY: "${WEB_CONCURRENCY:-2}"
+      AI_MAX_CONCURRENCY: "${AI_MAX_CONCURRENCY:-2}"
+      LOCAL_LLM_BASE_URL: "${LOCAL_LLM_BASE_URL:-http://ai_engine:11434/v1}"
+      LOCAL_LLM_MODEL: "${LOCAL_LLM_MODEL:-qwen2.5:1.5b}"
+      LLM_NUM_CTX: "${LLM_NUM_CTX:-4096}"
+      LLM_MAX_TOKENS: "${LLM_MAX_TOKENS:-280}"
+      LOCAL_LLM_KEEP_ALIVE: "${LOCAL_LLM_KEEP_ALIVE:-30m}"
+      LLM_SMART_TOOL_GATING: "${LLM_SMART_TOOL_GATING:-true}"
+      AI_CHAT_CACHE_TTL_SECONDS: "${AI_CHAT_CACHE_TTL_SECONDS:-600}"
+      PIPELINE_STAGE_PACING_SECONDS: "${PIPELINE_STAGE_PACING_SECONDS:-0.15}"
+      LLM_TIMEOUT_SECONDS: "${LLM_TIMEOUT_SECONDS:-120.0}"
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}"
+      AUTH_MODE: "${AUTH_MODE:-local}"
+      AUTO_LOCAL_SESSION: "false"
+      DEMO_ACCOUNTS_ENABLED: "${DEMO_ACCOUNTS_ENABLED:-false}"
+      AI_POLICY_MODE: local_only
+      LOCAL_BENCHMARK_XLSX_PATH: "${LOCAL_BENCHMARK_XLSX_PATH:-/app/backend/data/shimizu_benchmarks_15_anonymized.xlsx}"
+
+  frontend:
+    # Bind localhost-only; Cloudflare Named Tunnel connects to http://frontend:80 over planie_ingress.
+    ports: !override
+      - "127.0.0.1:8080:80"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["cloudflare"]
+    restart: always
+    command:
+      [
+        "tunnel",
+        "--no-autoupdate",
+        "--protocol",
+        "http2",
+        "run",
+        "--token",
+        "${CLOUDFLARE_TUNNEL_TOKEN}",
+      ]
+    networks:
+      - planie_ingress
+    depends_on:
+      frontend:
+        condition: service_started
