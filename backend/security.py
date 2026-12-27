@@ -246,9 +246,15 @@ shared_cache = SharedCache()
 
 def _extract_client_key(request: Request) -> str:
     client_host = request.client.host if request.client else "unknown"
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd and client_host in settings.trusted_proxy_ips:
-        ip = fwd.split(",")[0].strip() or client_host
+    if settings.is_trusted_proxy(client_host):
+        cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+        fwd = request.headers.get("x-forwarded-for") or ""
+        if cf_ip:
+            ip = cf_ip
+        elif fwd:
+            ip = fwd.split(",")[0].strip() or client_host
+        else:
+            ip = client_host
     else:
         ip = client_host
     user_part = "anon"

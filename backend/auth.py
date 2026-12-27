@@ -119,7 +119,7 @@ def build_user_response(user: User) -> UserResponse:
 
 
 def seed_demo_users(db: Session) -> None:
-    if settings.effective_auth_mode == "entra":
+    if not settings.demo_accounts_active:
         return
     for item in DEMO_USERS_SEED:
         existing = db.query(User).filter(User.email == item["email"]).first()
@@ -142,7 +142,7 @@ def seed_demo_users(db: Session) -> None:
 
 
 def list_demo_accounts() -> list[DemoAccountInfo]:
-    if settings.effective_auth_mode == "entra":
+    if not settings.demo_accounts_active:
         return []
     items: list[DemoAccountInfo] = []
     for item in DEMO_USERS_SEED:
