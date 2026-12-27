@@ -83,3 +83,63 @@ jobs:
         run: npx tsc --noEmit
       - name: Vite production build
         run: npm run build
+
+  compose-and-scripts-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Docker Compose stacks (dev, prod, UAT CPU, UAT GPU)
+        env:
+          POSTGRES_PASSWORD: ci_dummy_password_for_syntax_only
+          JWT_SECRET: ci_dummy_secret_minimum_32_characters_long_ok
+          CLOUDFLARE_TUNNEL_TOKEN: ci_dummy_tunnel_token
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.prod.yml config -q
+          docker compose -f docker-compose.prod.yml -f docker-compose.uat.yml --profile cloudflare config -q
+          docker compose -f docker-compose.prod.yml -f docker-compose.uat.yml -f docker-compose.uat.gpu.yml --profile cloudflare config -q
+      - name: Validate shell scripts syntax
+        run: bash -n scripts/*.sh
+      - name: Validate PowerShell scripts encoding (UTF-8 no BOM) and balanced braces
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for p in sorted(Path("scripts").glob("*.ps1")):
+              raw = p.read_bytes()
+              assert not raw.startswith(b"\xef\xbb\xbf"), f"{p} has UTF-8 BOM"
+              text = raw.decode("utf-8")
+              assert text.count("{") == text.count("}"), f"{p} has unbalanced braces"
+              assert text.count("(") == text.count(")"), f"{p} has unbalanced parens"
+              print(f"[OK] {p}")
+          PY
+      - name: Air-gapped font & PWA manifest check
+        run: |
+          ! grep -E "fonts\.googleapis\.com|fonts\.gstatic\.com" frontend/index.html
+          test -f frontend/public/manifest.webmanifest
+          test -f frontend/public/planie-icon.svg
+
+  e2e-playwright:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend + Playwright Chromium
+        run: |
+          pip install -r backend/requirements.txt playwright
+          python -m playwright install --with-deps chromium
+      - name: Run Playwright E2E suite
+        env:
+          PLAYWRIGHT_USE_BUNDLED: "1"
+        run: python scripts/run_e2e_playwright.py

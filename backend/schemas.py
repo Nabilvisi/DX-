@@ -20,7 +20,7 @@ WorkPackageTaskType = Literal[
     "Finishing",
     "MEP",
 ]
-PilotRoleType = Literal["pm", "tender_pm", "dept_head", "management", "ied"]
+PilotRoleType = Literal["pm", "tender_pm", "dept_head", "management", "ied", "cm", "procurement"]
 ReadinessStatusType = Literal["LIVE", "LOCAL_FALLBACK", "MISSING_CONFIG"]
 
 
@@ -65,6 +65,19 @@ class UserResponse(BaseModel):
 
 
 class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=10, max_length=128)
+
+
+class ChangePasswordResponse(BaseModel):
+    status: str = "ok"
+    message: str
     access_token: str
     token_type: str = "bearer"
     user: UserResponse
@@ -188,6 +201,24 @@ class SystemReadinessResponse(BaseModel):
     security: dict[str, Any] = {}
 
 
+class SystemMetricsResponse(BaseModel):
+    window_hours: int
+    checked_at: datetime
+    projects_total: int
+    projects_window: int
+    failed_projects_window: int
+    avg_pipeline_seconds: float | None = None
+    chat_turns_window: int
+    chat_by_provider: dict[str, int]
+    fallback_rate_pct: float
+    avg_chat_latency_ms: float | None = None
+    p95_chat_latency_ms: int | None = None
+    wbs_tool_invocations_window: int
+    outbox_counts: dict[str, int]
+    active_users_total: int
+    pilot_feedback_count: int
+
+
 class LlmTestResponse(BaseModel):
     provider_used: str
     success: bool
@@ -287,6 +318,7 @@ class PilotFeedbackCreate(BaseModel):
     baseline_manual_hours: float = Field(default=56.0, ge=1.0, le=1000.0)
     estimated_cost_variance_pct: float | None = Field(default=None, ge=-100.0, le=100.0)
     comments: str = Field(default="", max_length=2000)
+    is_uat_draft: bool = False
 
 
 class PilotFeedbackResponse(BaseModel):

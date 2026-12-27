@@ -17,6 +17,7 @@ import type {
   BenchmarkExcelUploadResponse,
   BenchmarkSyncResponse,
   LlmTestResponse,
+  SystemMetricsResponse,
   SystemReadinessResponse,
 } from "../types/planie";
 
@@ -38,6 +39,7 @@ export const SystemStatusModal: React.FC<Props> = ({ onBenchmarksSynced }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [readiness, setReadiness] = useState<SystemReadinessResponse | null>(null);
+  const [metrics, setMetrics] = useState<SystemMetricsResponse | null>(null);
   const [open, setOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<BenchmarkSyncResponse | null>(null);
@@ -58,11 +60,19 @@ export const SystemStatusModal: React.FC<Props> = ({ onBenchmarksSynced }) => {
     } catch {
       // ignore background status fetch failure
     }
+    if (isPm) {
+      try {
+        const m = await api.getSystemMetrics(24);
+        setMetrics(m);
+      } catch {
+        // ignore optional telemetry fetch failure
+      }
+    }
   };
 
   useEffect(() => {
     loadReadiness();
-  }, []);
+  }, [isPm]);
 
   const entries = readiness ? Object.entries(readiness.components) : [];
   const liveCount = entries.filter(([, c]) => c.status === "LIVE").length;
@@ -249,6 +259,61 @@ export const SystemStatusModal: React.FC<Props> = ({ onBenchmarksSynced }) => {
                 >
                   <strong>LLM Probe ({llmResult.provider_used}):</strong> {llmResult.detail} (
                   {llmResult.latency_ms} ms)
+                </div>
+              )}
+
+              {isPm && metrics && (
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-extrabold text-slate-900">
+                      Live UAT Telemetry ({metrics.window_hours}h)
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                      {metrics.active_users_total} users • {metrics.pilot_feedback_count} feedback
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-semibold uppercase text-slate-500">AI Chats</div>
+                      <div className="text-sm font-extrabold text-slate-900 tabular-nums">
+                        {metrics.chat_turns_window}
+                      </div>
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        {metrics.wbs_tool_invocations_window} WBS checks
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-semibold uppercase text-slate-500">Chat Latency</div>
+                      <div className="text-sm font-extrabold text-teal-700 tabular-nums">
+                        {metrics.avg_chat_latency_ms !== null ? `${Math.round(metrics.avg_chat_latency_ms)} ms` : "—"}
+                      </div>
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        P95: {metrics.p95_chat_latency_ms !== null ? `${metrics.p95_chat_latency_ms} ms` : "—"}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-semibold uppercase text-slate-500">Fallback Rate</div>
+                      <div
+                        className={`text-sm font-extrabold tabular-nums ${
+                          metrics.fallback_rate_pct > 25 ? "text-amber-700" : "text-emerald-700"
+                        }`}
+                      >
+                        {metrics.fallback_rate_pct.toFixed(1)}%
+                      </div>
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        local_llm: {metrics.chat_by_provider.local_llm || 0}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-semibold uppercase text-slate-500">Runs &amp; Outbox</div>
+                      <div className="text-sm font-extrabold text-slate-900 tabular-nums">
+                        {metrics.projects_window} runs
+                      </div>
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        Q:{metrics.outbox_counts.QUEUED || 0} / DEAD:{metrics.outbox_counts.DEAD || 0}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
 

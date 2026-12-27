@@ -12,6 +12,7 @@ interface AuthContextValue {
   loginWithCredentials: (email: string, password: string) => Promise<UserInfo>;
   loginWithEntraToken: (entraAccessToken: string) => Promise<UserInfo>;
   switchRole: (role: RoleType) => Promise<UserInfo>;
+  updateSession: (token: string, nextUser: UserInfo) => void;
   logout: () => void;
 }
 
@@ -129,6 +130,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const updateSession = (token: string, nextUser: UserInfo) => {
+    setStoredToken(token);
+    setUser(nextUser);
+  };
+
   const logout = () => {
     const isEntraUser = user?.auth_provider === "entra";
     setStoredToken(null);
@@ -151,6 +157,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginWithCredentials,
         loginWithEntraToken,
         switchRole,
+        updateSession,
         logout,
       }}
     >

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -11,6 +12,7 @@ from backend.auth import (
     create_access_token,
     entra_verifier,
     get_current_user,
+    hash_password,
     list_demo_accounts,
     provision_entra_user,
     resolve_entra_role,
@@ -18,9 +20,11 @@ from backend.auth import (
 )
 from backend.config import settings
 from backend.database import get_db
-from backend.models import User
+from backend.models import AuditLog, User
 from backend.schemas import (
     AuthConfigResponse,
+    ChangePasswordRequest,
+    ChangePasswordResponse,
     DemoAccountInfo,
     LoginRequest,
     TokenResponse,
@@ -106,3 +110,56 @@ def exchange_entra_session(
 @router.get("/me", response_model=UserResponse)
 def read_current_user(current_user: Annotated[User, Depends(get_current_user)]) -> UserResponse:
     return build_user_response(current_user)
+
+
+@router.post(
+    "/change-password",
+    response_model=ChangePasswordResponse,
+    dependencies=[Depends(rate_limit("change_password", lambda: settings.RATE_LIMIT_LOGIN_PER_MINUTE))],
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ChangePasswordResponse:
+    if settings.effective_auth_mode == "entra" or (current_user.auth_provider or "local") != "local":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password changes for Microsoft Entra ID accounts are managed in your corporate directory.",
+        )
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect.",
+        )
+    new_pw = payload.new_password
+    if new_pw == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+    if len(new_pw) < 10 or len(new_pw) > 128 or not any(c.isalpha() for c in new_pw) or not any(c.isdigit() for c in new_pw):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be 10–128 characters and include at least one letter and one digit.",
+        )
+
+    current_user.password_hash = hash_password(new_pw)
+    db.add(
+        AuditLog(
+            project_id=None,
+            user_id=current_user.id,
+            user_name=current_user.full_name,
+            action="PASSWORD_CHANGED",
+            details_json=json.dumps({"auth_provider": "local"}),
+        )
+    )
+    db.commit()
+    db.refresh(current_user)
+    token = create_access_token(current_user, provider="local")
+    return ChangePasswordResponse(
+        status="ok",
+        message="Password updated successfully.",
+        access_token=token,
+        user=build_user_response(current_user),
+    )

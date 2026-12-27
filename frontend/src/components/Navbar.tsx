@@ -6,12 +6,14 @@ import {
   Cpu,
   FolderPlus,
   HardHat,
+  KeyRound,
   LogOut,
   ShieldCheck,
   ShoppingBag,
   UserCog,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { ChangePasswordModal } from "./ChangePasswordModal";
 import type { RoleType } from "../types/planie";
 
 const ROLE_BADGE_STYLES: Record<string, string> = {
@@ -31,6 +33,7 @@ export const Navbar: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -181,18 +184,35 @@ export const Navbar: React.FC = () => {
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Sign Out"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 transition border border-white/10"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {user.auth_provider !== "entra" && (
+                <button
+                  type="button"
+                  onClick={() => setPasswordModalOpen(true)}
+                  title="Change Password"
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 transition border border-white/10"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-cyan-300" />
+                  <span className="hidden sm:inline">Password</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign Out"
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-slate-200 transition border border-white/10"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
+      <ChangePasswordModal
+        open={passwordModalOpen}
+        onClose={() => setPasswordModalOpen(false)}
+      />
     </header>
   );
 };

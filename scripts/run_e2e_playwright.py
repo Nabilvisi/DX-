@@ -141,7 +141,8 @@ def run_e2e(screenshots_dir: Path | None) -> None:
 
             with sync_playwright() as p:
                 launch_kwargs: dict[str, object] = {"headless": True}
-                if Path(chrome_path).is_file():
+                use_bundled = os.environ.get("PLAYWRIGHT_USE_BUNDLED", "").strip() in ("1", "true", "yes")
+                if not use_bundled and Path(chrome_path).is_file():
                     launch_kwargs["executable_path"] = chrome_path
                 browser = p.chromium.launch(**launch_kwargs)
 
@@ -306,6 +307,38 @@ def run_e2e(screenshots_dir: Path | None) -> None:
                 if screenshots_dir:
                     cm_page.screenshot(path=str(screenshots_dir / "e2e_cm_dashboard.png"), full_page=True)
                 print("[E2E] CM operational dashboard & PDF RBAC verified (zero '$' leakage)")
+
+                # Verify offline PWA manifest
+                manifest_req = urllib.request.urlopen(f"{base_url}/manifest.webmanifest", timeout=10)
+                assert manifest_req.status == 200
+                manifest_raw = manifest_req.read().decode("utf-8")
+                manifest_json = _json.loads(manifest_raw)
+                assert manifest_json.get("short_name") == "PLANIE"
+                assert "http://" not in manifest_raw and "https://" not in manifest_raw
+                print("[E2E] Offline PWA manifest.webmanifest OK")
+
+                # Verify CM sees UAT Feedback button (even on Draft/Approved) and zero Cost Var field
+                fb_btn_label = re.compile(r"(UAT Feedback|Pilot Feedback)", re.I)
+                cm_fb_btn = cm_page.get_by_role("button", name=fb_btn_label)
+                cm_fb_btn.wait_for(state="visible", timeout=10000)
+                cm_fb_btn.click()
+                cm_page.wait_for_selector("text=Evaluation Feedback", timeout=10000)
+                role_select = cm_page.locator("select").filter(has=cm_page.locator("option[value='cm']"))
+                assert role_select.input_value() == "cm"
+                assert role_select.is_disabled()
+                assert cm_page.locator("text=Cost Var.").count() == 0, "CM feedback modal leaked Cost Var (%)!"
+                if screenshots_dir:
+                    cm_page.screenshot(path=str(screenshots_dir / "e2e_cm_feedback_modal.png"))
+                cm_page.get_by_role("button", name="Cancel").click()
+                print("[E2E] CM UAT Feedback modal verified (role locked, Cost Var hidden)")
+
+                # Verify Navbar Change Password modal opens and closes cleanly
+                cm_page.get_by_role("button", name="Password").click()
+                cm_page.wait_for_selector("text=Change Account Password", timeout=10000)
+                if screenshots_dir:
+                    cm_page.screenshot(path=str(screenshots_dir / "e2e_change_password_modal.png"))
+                cm_page.get_by_role("button", name="Cancel").click()
+                print("[E2E] Navbar Change Password modal OK")
 
                 cm_ctx.close()
                 browser.close()

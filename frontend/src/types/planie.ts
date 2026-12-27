@@ -1,7 +1,14 @@
 export type RoleType = "pm" | "cm" | "procurement";
 export type ViewModeType = "pm" | "construction" | "procurement";
 export type WorkPackageTaskType = "Substructure" | "Superstructure" | "Façade" | "Finishing" | "MEP";
-export type PilotRoleType = "pm" | "tender_pm" | "dept_head" | "management" | "ied";
+export type PilotRoleType =
+  | "pm"
+  | "tender_pm"
+  | "dept_head"
+  | "management"
+  | "ied"
+  | "cm"
+  | "procurement";
 export type ReadinessStatusType = "LIVE" | "LOCAL_FALLBACK" | "MISSING_CONFIG";
 
 export interface DemoAccountInfo {
@@ -460,6 +467,33 @@ export interface PilotFeedbackPayload {
   baseline_manual_hours: number;
   estimated_cost_variance_pct?: number | null;
   comments: string;
+  is_uat_draft?: boolean;
+}
+
+export interface ChangePasswordResponse {
+  status: string;
+  message: string;
+  access_token: string;
+  token_type: string;
+  user: UserInfo;
+}
+
+export interface SystemMetricsResponse {
+  window_hours: number;
+  checked_at: string;
+  projects_total: number;
+  projects_window: number;
+  failed_projects_window: number;
+  avg_pipeline_seconds: number | null;
+  chat_turns_window: number;
+  chat_by_provider: Record<string, number>;
+  fallback_rate_pct: number;
+  avg_chat_latency_ms: number | null;
+  p95_chat_latency_ms: number | null;
+  wbs_tool_invocations_window: number;
+  outbox_counts: Record<string, number>;
+  active_users_total: number;
+  pilot_feedback_count: number;
 }
 
 export interface PilotFeedbackItem extends PilotFeedbackPayload {
