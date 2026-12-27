@@ -38,6 +38,11 @@ def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
     monkeypatch.setattr(settings, "REDIS_URL", "")
     monkeypatch.setattr(settings, "WEB_CONCURRENCY", 1)
     monkeypatch.setattr(settings, "OUTBOX_SYNC_FALLBACK", True)
+    monkeypatch.setattr(settings, "AI_CHAT_CACHE_TTL_SECONDS", 0)
+    monkeypatch.setattr(settings, "LLM_SMART_TOOL_GATING", False)
+    from backend.routers.chat_router import reset_chat_http_client
+
+    reset_chat_http_client()
     set_ai_kill_switch(False)
     rate_limiter.set_redis_client(None)
     shared_cache.set_redis_client(None)
@@ -46,6 +51,7 @@ def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
     reset_sharepoint_provider()
     reset_entra_cache()
     yield
+    reset_chat_http_client()
     set_ai_kill_switch(False)
     rate_limiter.set_redis_client(None)
     shared_cache.set_redis_client(None)

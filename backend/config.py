@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     LOCAL_VISION_MODEL: str = "gemma3:4b"
     LOCAL_LLM_API_KEY: str = "local"
     LLM_NUM_CTX: int = 4096
+    LLM_MAX_TOKENS: int = 320
+    LOCAL_LLM_KEEP_ALIVE: str = "30m"
+    LLM_SMART_TOOL_GATING: bool = True
+    AI_CHAT_CACHE_TTL_SECONDS: int = 600
     AI_MAX_CONCURRENCY: int = 1
     AI_KILL_SWITCH: bool = False
     LLM_TIMEOUT_SECONDS: float = 90.0
@@ -117,7 +121,7 @@ class Settings(BaseSettings):
     RATE_LIMIT_CHAT_PER_MINUTE: int = 30
 
     # Pipeline Execution & SLA
-    PIPELINE_STAGE_PACING_SECONDS: float = 0.5
+    PIPELINE_STAGE_PACING_SECONDS: float = 0.15
     PIPELINE_SLA_SECONDS: int = 300
 
     @field_validator(

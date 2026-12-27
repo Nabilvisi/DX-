@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
+import hashlib
 import json
 import logging
 import re
@@ -27,6 +28,110 @@ SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
     "claim",
     "budget",
 )
+
+_WBS_TOOL_INTENT_KEYWORDS: tuple[str, ...] = (
+    "wbs",
+    "predecessor",
+    "dependency",
+    "dependencies",
+    "milestone",
+    "calendar",
+    "rule",
+    "r01",
+    "r02",
+    "r03",
+    "audit",
+    "check",
+    "topping out",
+    "substructure top",
+    "commissioning",
+    "handover",
+    "link",
+    "logic",
+    "critical",
+    "periksa",
+    "jadwal",
+    "ketergantungan",
+    "kritis",
+    "tahapan",
+)
+
+
+def should_attach_wbs_tool(message: str) -> bool:
+    """Attach WBS rule-checker tool schema only when query intent touches WBS/schedule/rules."""
+    if not settings.LLM_SMART_TOOL_GATING:
+        return True
+    q = (message or "").lower()
+    return any(kw in q for kw in _WBS_TOOL_INTENT_KEYWORDS)
+
+
+def build_ai_chat_cache_key(
+    *,
+    project_id: str,
+    sanitized_ctx: dict[str, Any],
+    user_role: str,
+    active_mode: str | None,
+    provider_candidate: str,
+    model_name: str | None,
+    message: str,
+) -> str:
+    """Build deterministic SHA-256 cache key scoped by project version, role, mode, and model."""
+    norm_msg = " ".join((message or "").strip().lower().split())
+    payload = {
+        "v": 1,
+        "pid": project_id,
+        "tv": int(sanitized_ctx.get("task_version") or 0),
+        "rs": str(sanitized_ctx.get("review_status") or "draft"),
+        "dur": int(sanitized_ctx.get("effective_duration_months") or 0),
+        "as_of": int(sanitized_ctx.get("as_of_month") or 0),
+        "assump": sanitized_ctx.get("assumptions") or {},
+        "role": user_role,
+        "mode": active_mode or "",
+        "prov": provider_candidate,
+        "model": model_name or "",
+        "q": norm_msg,
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    return f"ai_chat:{digest}"
+
+
+def get_cached_ai_chat(
+    cache_key: str,
+    *,
+    user_role: str,
+    active_mode: str | None,
+    sanitized_ctx: dict[str, Any],
+) -> dict[str, Any] | None:
+    if int(settings.AI_CHAT_CACHE_TTL_SECONDS or 0) <= 0 or is_ai_kill_switch_active():
+        return None
+    from backend.security import shared_cache
+    from backend.services.rbac_sanitizer import contains_commercial_content, is_cost_restricted
+
+    try:
+        cached = shared_cache.get_json(cache_key)
+    except Exception:
+        return None
+    if not isinstance(cached, dict) or not str(cached.get("text") or "").strip():
+        return None
+    if is_cost_restricted(user_role, active_mode, sanitized_ctx) and contains_commercial_content(
+        str(cached.get("text") or "")
+    ):
+        return None
+    return cached
+
+
+def set_cached_ai_chat(cache_key: str, value: dict[str, Any]) -> None:
+    ttl = int(settings.AI_CHAT_CACHE_TTL_SECONDS or 0)
+    if ttl <= 0 or is_ai_kill_switch_active():
+        return
+    from backend.security import shared_cache
+
+    try:
+        shared_cache.set_json(cache_key, value, ttl_seconds=ttl)
+    except Exception:
+        pass
 
 _RUNTIME_AI_KILL_SWITCH = False
 _ASYNC_SEMS: dict[tuple[int, int], asyncio.Semaphore] = {}
@@ -91,6 +196,7 @@ class AiChatResult:
     model_name: str | None = None
     tool_invoked: str | None = None
     token_usage: dict[str, Any] = field(default_factory=dict)
+    cached: bool = False
 
 
 def _azure_openai_configured() -> bool:
@@ -456,9 +562,12 @@ def _post_local_llm_raw(
         "model": (settings.LOCAL_LLM_MODEL or "qwen2.5:3b").strip(),
         "messages": messages,
         "temperature": 0.1,
-        "max_tokens": 512,
+        "max_tokens": max(32, int(settings.LLM_MAX_TOKENS or 320)),
         "options": {"num_ctx": int(settings.LLM_NUM_CTX or 4096)},
     }
+    keep_alive = (settings.LOCAL_LLM_KEEP_ALIVE or "").strip()
+    if keep_alive:
+        body["keep_alive"] = keep_alive
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -713,7 +822,8 @@ def _run_openai_compatible_tool_loop(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": message},
     ]
-    data = _run_with_timeout(post_fn, timeout_s, messages, [WBS_CHECK_TOOL_SCHEMA])
+    initial_tools = [WBS_CHECK_TOOL_SCHEMA] if should_attach_wbs_tool(message) else None
+    data = _run_with_timeout(post_fn, timeout_s, messages, initial_tools)
     usage_total = _extract_token_usage(data)
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -810,10 +920,43 @@ def run_ai_chat(
         for candidate in _provider_candidate_order():
             fn = provider_calls.get(candidate)
             if fn is not None:
+                cand_model = get_model_name_for_provider(candidate)
+                cache_key: str | None = None
+                if project_id:
+                    cache_key = build_ai_chat_cache_key(
+                        project_id=project_id,
+                        sanitized_ctx=sanitized_ctx,
+                        user_role=user_role,
+                        active_mode=active_mode,
+                        provider_candidate=candidate,
+                        model_name=cand_model,
+                        message=message,
+                    )
+                    cached_entry = get_cached_ai_chat(
+                        cache_key,
+                        user_role=user_role,
+                        active_mode=active_mode,
+                        sanitized_ctx=sanitized_ctx,
+                    )
+                    if cached_entry is not None:
+                        latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                        return AiChatResult(
+                            text=str(cached_entry["text"]),
+                            provider_used=str(cached_entry.get("provider_used") or candidate),
+                            latency_ms=latency_ms,
+                            citations=citations,
+                            fallback_used=False,
+                            fallback_notice=None,
+                            model_name=cached_entry.get("model_name") or cand_model,
+                            tool_invoked=cached_entry.get("tool_invoked"),
+                            token_usage=dict(cached_entry.get("token_usage") or {}),
+                            cached=True,
+                        )
                 attempted_llm.append(candidate)
                 prompt_for_candidate = local_system_prompt if candidate == "local_llm" else system_prompt
                 tool_invoked: str | None = None
                 token_usage: dict[str, Any] = {}
+                was_redacted = False
                 try:
                     if (
                         candidate == "azure_openai"
@@ -862,6 +1005,7 @@ def run_ai_chat(
                     if is_cost_restricted(user_role, active_mode, sanitized_ctx) and contains_commercial_content(
                         cleaned_reply
                     ):
+                        was_redacted = True
                         cleaned_reply = _deterministic_engineering_reply(
                             message, sanitized_ctx, user_role
                         )
@@ -887,12 +1031,23 @@ def run_ai_chat(
                                 )
                             )
                             db.flush()
+                    if cache_key and not was_redacted:
+                        set_cached_ai_chat(
+                            cache_key,
+                            {
+                                "text": cleaned_reply,
+                                "provider_used": candidate,
+                                "model_name": cand_model,
+                                "tool_invoked": tool_invoked,
+                                "token_usage": token_usage,
+                            },
+                        )
                     latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
                     logger.info(
                         "llm_chat_completed",
                         extra={
                             "provider_used": candidate,
-                            "model_name": get_model_name_for_provider(candidate),
+                            "model_name": cand_model,
                             "tool_invoked": tool_invoked,
                             "latency_ms": latency_ms,
                             "token_usage": token_usage,
@@ -905,9 +1060,10 @@ def run_ai_chat(
                         citations=citations,
                         fallback_used=False,
                         fallback_notice=None,
-                        model_name=get_model_name_for_provider(candidate),
+                        model_name=cand_model,
                         tool_invoked=tool_invoked,
                         token_usage=token_usage,
+                        cached=False,
                     )
                 except Exception as exc:
                     last_error_class = type(exc).__name__
