@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 from pathlib import Path
 from typing import Any, Literal
@@ -100,6 +101,7 @@ class Settings(BaseSettings):
     # Authentication & Microsoft Entra ID (OIDC / SSO)
     AUTH_MODE: Literal["local", "entra", "hybrid"] = "hybrid"
     AUTO_LOCAL_SESSION: bool = False
+    DEMO_ACCOUNTS_ENABLED: bool | None = None
     ENTRA_TENANT_ID: str | None = None
     ENTRA_CLIENT_ID: str | None = None
     ENTRA_AUDIENCE: str | None = None
@@ -130,6 +132,7 @@ class Settings(BaseSettings):
         "SHAREPOINT_SITE_ID",
         "SHAREPOINT_LIST_ID",
         "TESSERACT_CMD",
+        "DEMO_ACCOUNTS_ENABLED",
         "ENTRA_TENANT_ID",
         "ENTRA_CLIENT_ID",
         "ENTRA_AUDIENCE",
@@ -168,6 +171,37 @@ class Settings(BaseSettings):
     @property
     def trusted_proxy_ips(self) -> set[str]:
         return {ip.strip() for ip in self.TRUSTED_PROXY_IPS.split(",") if ip.strip()}
+
+    def is_trusted_proxy(self, client_host: str | None) -> bool:
+        host = (client_host or "").strip()
+        if not host:
+            return False
+        entries = self.trusted_proxy_ips
+        if not entries:
+            return False
+        if host in entries:
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        for entry in entries:
+            if "/" not in entry:
+                continue
+            try:
+                if ip in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    @property
+    def demo_accounts_active(self) -> bool:
+        if self.effective_auth_mode == "entra":
+            return False
+        if self.DEMO_ACCOUNTS_ENABLED is not None:
+            return bool(self.DEMO_ACCOUNTS_ENABLED)
+        return self.APP_ENV.strip().lower() != "production"
 
     @property
     def sharepoint_configured(self) -> bool:

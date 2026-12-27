@@ -45,7 +45,7 @@ def get_auth_config() -> AuthConfigResponse:
     return AuthConfigResponse(
         auth_mode=eff,
         local_login_enabled=(eff != "entra"),
-        demo_accounts_enabled=(eff != "entra"),
+        demo_accounts_enabled=settings.demo_accounts_active,
         auto_local_session=auto_local,
         entra_enabled=entra_ok,
         entra_tenant_id=settings.ENTRA_TENANT_ID if entra_ok else None,
