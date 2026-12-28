@@ -1,0 +1,13 @@
+SYNTHETIC DEMO PROJECT - NOT FOR CONSTRUCTION
+
+Project Title: Cendana Tech Park Mixed-Use Podium & Twin Towers
+Client / Stakeholder: PT Cendana Inovasi Properti
+Building Type: Mixed-Use Development
+Gross Floor Area (GFA): 118,000 m2
+Target Duration: 32 months
+Suggested Output Mode: PM mode
+Indicative planning period: 04 Jan 2027 - 31 Aug 2029
+
+Concept: 3 basement levels, 8-level retail / amenity podium, 40-level office tower, 32-level hotel tower, shared central plant, skybridge / outrigger zone.
+
+This fictional package adds multi-tower interfaces, top-down basement works, phased facade and fit-out, shared MEP infrastructure, vertical transportation, integrated life safety, and staged commissioning. All names, dimensions, quantities and dates are invented for software testing. Drawings and specifications are conceptual, not-for-construction, and unsuitable for engineering, procurement, permitting, or site execution.

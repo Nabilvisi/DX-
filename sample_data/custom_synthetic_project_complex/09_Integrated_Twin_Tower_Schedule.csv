@@ -1,0 +1,38 @@
+﻿Task_ID,WBS,Task_Name,Phase,Duration_Days,Start_Date,Finish_Date,Predecessors,Percent_Complete,Resource_Group,Calendar_Name
+1,1.1,"Mobilization, hoarding, surveys and temporary facilities",Enabling,55,2027-01-04,2027-03-19,,0,CSA,Synthetic Integrated 6-Day Calendar
+2,1.2,"Utility diversions, protection and stakeholder permits",Enabling,85,2027-01-04,2027-04-09,1FS+10d,0,CSA,Synthetic Integrated 6-Day Calendar
+3,1.3,Perimeter diaphragm wall and guide-wall sequence,Substructure,150,2027-02-01,2027-07-30,1SS+20d,0,CSA,Synthetic Integrated 6-Day Calendar
+4,1.4,"King posts, plunge columns and temporary support installation",Substructure,125,2027-03-01,2027-07-30,1FS;3SS+25d,0,CSA,Synthetic Integrated 6-Day Calendar
+5,1.5,Bored pile installation and integrity testing,Substructure,175,2027-04-01,2027-11-30,1FS;2SS+35d,0,CSA,Synthetic Integrated 6-Day Calendar
+6,1.6,Top-down excavation B3 to B1 with staged strutting,Substructure,215,2027-07-01,2028-01-31,3FS;4FS;5SS+80d,0,CSA,Synthetic Integrated 6-Day Calendar
+7,1.7,"Tower core pile caps, raft and basement base slab",Substructure,180,2027-11-01,2028-04-30,6SS+90d,0,CSA,Synthetic Integrated 6-Day Calendar
+8,1.8,"Basement B3-B1 slabs, waterproofing and permanent works",Substructure,215,2028-02-01,2028-08-31,7SS+60d,0,CSA,Synthetic Integrated 6-Day Calendar
+9,1.9,"Basement embedded services, sump and fire tank interfaces",Substructure,155,2028-05-01,2028-11-30,8SS+60d,0,MEP,Synthetic Integrated 6-Day Calendar
+10,2.1,Podium frame and retail transfer slab construction,Superstructure,245,2027-12-01,2028-08-31,8SS+90d,0,CSA,Synthetic Integrated 6-Day Calendar
+11,2.2,Long-span transfer trusses and tower interface connections,Superstructure,185,2028-03-01,2028-09-30,10SS+75d,0,Steel,Synthetic Integrated 6-Day Calendar
+12,2.3,"Podium levels 3-8 frame, slabs and roof plant deck",Superstructure,270,2028-04-01,2029-01-31,10SS+90d,0,CSA,Synthetic Integrated 6-Day Calendar
+13,2.4,"Tower A luffing-jib crane erection, tie-ins and load test",Superstructure,35,2028-04-01,2028-05-17,10SS+90d,0,CSA,Synthetic Integrated 6-Day Calendar
+14,2.5,"Tower B luffing-jib crane erection, tie-ins and load test",Superstructure,35,2028-05-01,2028-06-17,10SS+120d,0,CSA,Synthetic Integrated 6-Day Calendar
+15,3.1,Tower A office core jumpform cycle through Level 40,Superstructure,420,2028-05-01,2029-07-31,13FS;11SS+45d,0,CSA,Synthetic Integrated 6-Day Calendar
+16,3.2,Tower B hotel core jumpform cycle through Level 32,Superstructure,390,2028-06-01,2029-06-30,14FS;11SS+60d,0,CSA,Synthetic Integrated 6-Day Calendar
+17,3.3,Tower A composite frame and typical office slab cycles,Superstructure,390,2028-07-01,2029-07-31,15SS+60d,0,CSA,Synthetic Integrated 6-Day Calendar
+18,3.4,Tower B composite frame and typical hotel slab cycles,Superstructure,365,2028-08-01,2029-07-31,16SS+60d,0,CSA,Synthetic Integrated 6-Day Calendar
+19,3.5,"Upper-level outrigger, belt truss and skybridge installation",Superstructure,210,2028-12-01,2029-06-30,15SS+210d;16SS+180d,0,Steel,Synthetic Integrated 6-Day Calendar
+20,3.6,"Tower crowns, roof steel and mechanical penthouse closures",Superstructure,125,2029-04-01,2029-07-31,17FS;18SS+240d;19SS+90d,0,Steel,Synthetic Integrated 6-Day Calendar
+21,4.1,"Podium facade, atrium glazing and public canopy",Facade,300,2028-05-01,2029-03-31,12SS+30d,0,Facade,Synthetic Integrated 6-Day Calendar
+22,4.2,"Tower A curtain wall mock-up, procurement and installation",Facade,340,2028-07-01,2029-06-30,17SS+45d,0,Facade,Synthetic Integrated 6-Day Calendar
+23,4.3,Tower B acoustic facade mock-up and unitized installation,Facade,335,2028-08-01,2029-06-30,18SS+45d,0,Facade,Synthetic Integrated 6-Day Calendar
+24,4.4,"Facade air-water testing, access systems and close-out",Facade,135,2029-03-01,2029-07-31,21SS+180d;22SS+180d;23SS+160d,0,Facade,Synthetic Integrated 6-Day Calendar
+25,5.1,"Central chiller plant, cooling towers and primary headers",MEP,215,2028-04-01,2028-10-31,8SS+60d,0,MEP,Synthetic Integrated 6-Day Calendar
+26,5.2,"Main substation, standby generation and life-safety power",MEP,245,2028-06-01,2029-01-31,9SS+30d,0,MEP,Synthetic Integrated 6-Day Calendar
+27,5.3,"Basement MEP plant rooms, drainage and smoke extraction",MEP,245,2028-02-01,2028-09-30,8SS+15d,0,MEP,Synthetic Integrated 6-Day Calendar
+28,5.4,"Tower A electrical, HVAC, plumbing risers and floor rough-in",MEP,365,2028-08-01,2029-07-31,17SS+30d;25FS;26SS+60d,0,MEP,Synthetic Integrated 6-Day Calendar
+29,5.5,"Tower B hotel MEP risers, guestrooms and back-of-house systems",MEP,335,2028-09-01,2029-07-31,18SS+30d;25FS;26SS+60d,0,MEP,Synthetic Integrated 6-Day Calendar
+30,5.6,"Office, hotel and podium lifts; escalators and controls",MEP,255,2028-11-01,2029-07-31,17SS+120d;18SS+120d,0,MEP,Synthetic Integrated 6-Day Calendar
+31,6.1,"Hotel guestrooms, corridors and operator-standard fit-out",Finishing,215,2029-01-01,2029-08-15,23SS+120d;29SS+100d,0,CSA,Synthetic Integrated 6-Day Calendar
+32,6.2,"Office tenant floors, shared amenities and executive areas",Finishing,215,2029-01-01,2029-08-15,22SS+120d;28SS+100d,0,CSA,Synthetic Integrated 6-Day Calendar
+33,6.3,"Retail podium, food-and-beverage shells and public realm",Finishing,245,2028-11-01,2029-07-31,21SS+90d;27SS+60d,0,CSA,Synthetic Integrated 6-Day Calendar
+34,7.1,"BMS, access control, CCTV, metering and systems integration",Commissioning,175,2029-03-01,2029-08-15,28SS+120d;29SS+120d;30SS+90d,0,MEP,Synthetic Integrated 6-Day Calendar
+35,7.2,"Integrated life-safety, smoke-control and cause-effect testing",Commissioning,115,2029-05-01,2029-08-15,26FS;27FS;34SS+45d,0,MEP,Synthetic Integrated 6-Day Calendar
+36,7.3,"Authority inspections, integrated commissioning and staged handover",Commissioning,45,2029-07-01,2029-08-31,31SS+150d;32SS+150d;33SS+180d;35SS+45d,0,MEP,Synthetic Integrated 6-Day Calendar
+37,7.4,Final completion and phased turnover milestone,Commissioning,0,2029-08-31,2029-08-31,36FS,0,PM,Synthetic Integrated 6-Day Calendar
