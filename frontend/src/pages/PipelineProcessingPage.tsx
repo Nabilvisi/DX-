@@ -46,6 +46,7 @@ const STAGES = [
 ];
 
 const AUTO_CONTINUE_KEY = "planie_auto_continue";
+const PIPELINE_STALL_GRACE_MS = 5 * 60 * 1000;
 
 export const PipelineProcessingPage: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>();
@@ -92,6 +93,7 @@ export const PipelineProcessingPage: React.FC = () => {
     let redirected = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     let lastProgress = -1;
+    let lastStage = "";
     let lastChangeAt = Date.now();
 
     const stopPolling = () => {
@@ -108,14 +110,16 @@ export const PipelineProcessingPage: React.FC = () => {
         const res = await api.getPipelineStatus(projectId);
         if (!active || stopped) return;
         setStatus(res);
-        if (res.progress_pct !== lastProgress) {
+        if (res.progress_pct !== lastProgress || res.stage !== lastStage) {
           lastProgress = res.progress_pct;
+          lastStage = res.stage;
           lastChangeAt = Date.now();
           setIsStuck(false);
         } else if (
           res.stage !== "LAUNCH" &&
           res.stage !== "FAILED" &&
-          Date.now() - lastChangeAt > 25000
+          Date.now() - lastChangeAt >
+            Math.max(PIPELINE_STALL_GRACE_MS, res.sla_seconds * 1000)
         ) {
           setIsStuck(true);
         }
@@ -250,18 +254,20 @@ export const PipelineProcessingPage: React.FC = () => {
               <span>
                 {status.stage === "FAILED"
                   ? status.status_message
-                  : "Pipeline appears stalled. You can retry processing or return to configuration."}
+                  : "Processing is taking longer than expected. The server still reports this run as active, and status checks will continue. Retry is available only after the server reports a failure."}
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={retrying}
-                onClick={handleRetryPipeline}
-                className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold disabled:opacity-50"
-              >
-                {retrying ? "Retrying..." : "Retry Failed Pipeline"}
-              </button>
+              {status.stage === "FAILED" && (
+                <button
+                  type="button"
+                  disabled={retrying}
+                  onClick={handleRetryPipeline}
+                  className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold disabled:opacity-50"
+                >
+                  {retrying ? "Retrying..." : "Retry Failed Pipeline"}
+                </button>
+              )}
               <Link
                 to="/configure"
                 className="px-4 py-2 rounded-lg bg-white text-slate-900 text-xs font-bold"
