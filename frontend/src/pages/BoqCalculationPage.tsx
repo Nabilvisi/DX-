@@ -6,51 +6,104 @@ import {
   BookOpen,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Database,
   Download,
+  Layers,
   Lock,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { api } from "../api/client";
 import { FormulaLibraryDrawer } from "../components/FormulaLibraryDrawer";
+import { PrivateRateLibraryDrawer } from "../components/PrivateRateLibraryDrawer";
 import { Navbar } from "../components/Navbar";
 import { useAuth } from "../context/AuthContext";
 import type {
+  BOQCurrencyType,
   BOQItemInput,
   BOQItemRow,
+  BOQOutlineParams,
   BOQSummaryResponse,
+  BOQWorkPackageType,
   FormulaTemplate,
+  PrivateRateItem,
   ProjectDashboardResponse,
   ViewModeType,
-  WorkPackageTaskType,
 } from "../types/planie";
 
-const WORK_PACKAGES: WorkPackageTaskType[] = [
+const WORK_PACKAGES: BOQWorkPackageType[] = [
   "Substructure",
   "Superstructure",
   "Façade",
   "Finishing",
   "MEP",
+  "Prelim: Temp. Works",
+  "Prelim: Worker's Facility",
+  "Prelim: Site Expenses",
 ];
+
+const CURRENCIES: BOQCurrencyType[] = ["USD", "IDR", "JPY", "SGD"];
+
+const DEFAULT_OUTLINE_PARAMS: BOQOutlineParams = {
+  reporting_currency: "USD",
+  gfa_sqm: 25000,
+  site_area_sqm: 8000,
+  footprint_sqm: 5000,
+  floors: 12,
+  duration_months: 18,
+  precon_months: 3,
+  excavation_start_month: 1,
+  excavation_end_month: 3,
+  substructure_start_month: 2.5,
+  substructure_end_month: 5.5,
+  superstructure_start_month: 5,
+  superstructure_end_month: 12,
+  mep_start_month: 8,
+  mep_end_month: 17,
+  finishing_start_month: 9,
+  finishing_end_month: 18,
+  workers_avg: 150,
+  workers_peak: 350,
+  facility_capacity_workers: 250,
+  target_prelim_pct: 12,
+  project_value_idr: 0,
+  budget_factor: 1,
+  fx_usd_idr: 16000,
+  fx_jpy_idr: 105,
+  fx_sgd_idr: 11900,
+};
+
+function phaseMonths(start: number, end: number): number {
+  return end >= start ? Number((end - start + 1).toFixed(1)) : 0;
+}
 
 function extractExpressionVars(expr: string | null | undefined): string[] {
   if (!expr) return [];
   const reserved = new Set([
     "round",
+    "roundup",
+    "rounddown",
     "ceil",
     "floor",
     "min",
     "max",
+    "clamp",
     "abs",
     "sqrt",
     "sum",
     "if_else",
+    "iferror",
     "ref",
+    "param",
     "pi",
     "and",
     "or",
@@ -67,9 +120,10 @@ function rowToInput(row: BOQItemRow): BOQItemInput {
   return {
     item_code: row.item_code,
     wbs_code: row.wbs_code,
-    work_package: (WORK_PACKAGES.includes(row.work_package as WorkPackageTaskType)
+    work_package: (WORK_PACKAGES.includes(row.work_package as BOQWorkPackageType)
       ? row.work_package
-      : "Superstructure") as WorkPackageTaskType,
+      : "Superstructure") as BOQWorkPackageType,
+    section_code: row.section_code || "",
     description: row.description,
     formula_code: row.formula_code,
     expression_override: row.formula_code ? null : row.formula_expression,
@@ -78,9 +132,29 @@ function rowToInput(row: BOQItemRow): BOQItemInput {
       !row.formula_code && !row.formula_expression ? row.computed_quantity : null,
     unit: row.unit,
     rounding_mode: null,
+    currency: row.currency || "USD",
+    unit_rate_native: row.unit_rate_native ?? row.unit_rate_usd ?? 0,
     unit_rate_usd: row.unit_rate_usd ?? 0,
+    opt_quantity: row.opt_quantity ?? null,
+    schedule_start_month: row.schedule_start_month ?? null,
+    schedule_end_month: row.schedule_end_month ?? null,
     notes: row.notes || "",
   };
+}
+
+function formatMoney(val: number | null | undefined, currency: "USD" | "IDR"): string {
+  if (val == null) return "—";
+  if (currency === "IDR") {
+    return `Rp ${Math.round(val).toLocaleString()}`;
+  }
+  return `$${val.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+}
+
+function formatNativeRate(val: number, currency: BOQCurrencyType): string {
+  if (currency === "IDR") return `Rp ${Math.round(val).toLocaleString()}`;
+  if (currency === "JPY") return `¥${val.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  if (currency === "SGD") return `S$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function buildStarterBoqInputs(): BOQItemInput[] {
@@ -89,6 +163,7 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       item_code: "SUB-01",
       wbs_code: "1.1",
       work_package: "Substructure",
+      section_code: "S-1",
       description: "Bored Pile Concrete Ø800mm K-350",
       formula_code: "QTY_CYLINDER_PILE",
       expression_override: null,
@@ -96,13 +171,19 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       manual_quantity: null,
       unit: "m3",
       rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 135,
       unit_rate_usd: 135,
-      notes: "Foundation bored piles",
+      opt_quantity: null,
+      schedule_start_month: 2,
+      schedule_end_month: 5,
+      notes: "Foundation bored piles (Synthetic placeholder rate)",
     },
     {
       item_code: "CON-01",
       wbs_code: "2.1",
       work_package: "Superstructure",
+      section_code: "S-2",
       description: "Typical Floor Slab Concrete K-350",
       formula_code: "QTY_SLAB_VOLUME",
       expression_override: null,
@@ -110,13 +191,19 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       manual_quantity: null,
       unit: "m3",
       rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 118,
       unit_rate_usd: 118,
-      notes: "12 typical podium/tower floors",
+      opt_quantity: null,
+      schedule_start_month: 5,
+      schedule_end_month: 12,
+      notes: "12 typical floors (Synthetic placeholder rate)",
     },
     {
       item_code: "REB-01",
       wbs_code: "2.2",
       work_package: "Superstructure",
+      section_code: "S-2",
       description: "Typical Slab Reinforcement Steel BJTS-420",
       formula_code: null,
       expression_override: 'ref("CON-01.qty") * rebar_kg_per_m3 * (1 + waste_pct / 100)',
@@ -124,13 +211,19 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       manual_quantity: null,
       unit: "kg",
       rounding_mode: "round_2",
+      currency: "USD",
+      unit_rate_native: 1.15,
       unit_rate_usd: 1.15,
-      notes: "Linked dynamically to CON-01 concrete volume",
+      opt_quantity: null,
+      schedule_start_month: 5,
+      schedule_end_month: 12,
+      notes: "Linked dynamically to CON-01 (Synthetic placeholder rate)",
     },
     {
       item_code: "FRM-01",
       wbs_code: "2.3",
       work_package: "Superstructure",
+      section_code: "S-2",
       description: "Main Beam Formwork Contact Area",
       formula_code: "QTY_FORMWORK_BEAM_COL",
       expression_override: null,
@@ -138,13 +231,19 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       manual_quantity: null,
       unit: "m2",
       rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 24,
       unit_rate_usd: 24,
-      notes: "System formwork 4x reuse",
+      opt_quantity: null,
+      schedule_start_month: 5,
+      schedule_end_month: 12,
+      notes: "System formwork 4x reuse (Synthetic placeholder rate)",
     },
     {
       item_code: "FAC-01",
       wbs_code: "3.1",
       work_package: "Façade",
+      section_code: "F-1",
       description: "Double-Glazed Curtain Wall System",
       formula_code: "QTY_WALL_NET_AREA",
       expression_override: null,
@@ -152,13 +251,19 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       manual_quantity: null,
       unit: "m2",
       rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 285,
       unit_rate_usd: 285,
-      notes: "Perimeter curtain wall less louver zones",
+      opt_quantity: null,
+      schedule_start_month: 9,
+      schedule_end_month: 16,
+      notes: "Perimeter curtain wall (Synthetic placeholder rate)",
     },
     {
       item_code: "MEP-01",
       wbs_code: "5.1",
       work_package: "MEP",
+      section_code: "M-1",
       description: "Chilled Water Riser & Main Distribution",
       formula_code: "QTY_LINEAR_RUN",
       expression_override: null,
@@ -166,8 +271,284 @@ function buildStarterBoqInputs(): BOQItemInput[] {
       manual_quantity: null,
       unit: "m",
       rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 190,
       unit_rate_usd: 190,
-      notes: "Insulated steel piping",
+      opt_quantity: null,
+      schedule_start_month: 8,
+      schedule_end_month: 17,
+      notes: "Insulated steel piping (Synthetic placeholder rate)",
+    },
+  ];
+}
+
+function buildPrelimStarterPack(): BOQItemInput[] {
+  return [
+    {
+      item_code: "A1-SURV",
+      wbs_code: "A.1",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-1",
+      description: "Survey & Setting Out Control",
+      formula_code: null,
+      expression_override: null,
+      inputs: {},
+      manual_quantity: 1,
+      unit: "LS",
+      rounding_mode: "round_0",
+      currency: "IDR",
+      unit_rate_native: 100000000,
+      unit_rate_usd: 6250,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 4,
+      notes: "Synthetic placeholder rate — replace with project quotation",
+    },
+    {
+      item_code: "A2-CONC",
+      wbs_code: "A.2.1",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-2",
+      description: "Concrete Volume Index (from 01_OUTLINE GFA)",
+      formula_code: "PRELIM_CONCRETE_INDEX",
+      expression_override: null,
+      inputs: { equiv_thickness_m: 0.3 },
+      manual_quantity: null,
+      unit: "m3",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 0,
+      unit_rate_usd: 0,
+      opt_quantity: null,
+      schedule_start_month: null,
+      schedule_end_month: null,
+      notes: "Index driver only — feeds material testing lots",
+    },
+    {
+      item_code: "A2-TEST",
+      wbs_code: "A.2.2",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-2",
+      description: "Concrete Cylinder Testing Sets",
+      formula_code: null,
+      expression_override: 'if_else(included_in_direct == 1, 0, roundup(ref("A2-CONC.qty") / lot_interval, 0) * samples_per_lot)',
+      inputs: { included_in_direct: 0, lot_interval: 50, samples_per_lot: 3 },
+      manual_quantity: null,
+      unit: "set",
+      rounding_mode: "roundup_0",
+      currency: "IDR",
+      unit_rate_native: 100000,
+      unit_rate_usd: 6.25,
+      opt_quantity: null,
+      schedule_start_month: 2,
+      schedule_end_month: 12,
+      notes: "Derived from A2-CONC | Synthetic placeholder rate",
+    },
+    {
+      item_code: "A3-FENCE",
+      wbs_code: "A.3",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-3",
+      description: "Temporary Site Perimeter Fence",
+      formula_code: "PRELIM_SITE_FENCE",
+      expression_override: null,
+      inputs: { site_length_m: 100, site_width_m: 80, gate_openings_m: 12 },
+      manual_quantity: null,
+      unit: "m",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 500000,
+      unit_rate_usd: 31.25,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 1,
+      notes: "Synthetic placeholder rate",
+    },
+    {
+      item_code: "A4-CONT",
+      wbs_code: "A.4",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-4",
+      description: "Site Office Container (Buy / Rent Dropdown)",
+      formula_code: "PRELIM_CONTAINER_BUY_RENT",
+      expression_override: null,
+      inputs: { proc_mode: 1, unit_count: 4, active_months: 16, buyback_ratio: 0.5 },
+      manual_quantity: null,
+      unit: "unit.month",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 1000000,
+      unit_rate_usd: 62.5,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 16,
+      notes: "Synthetic placeholder rate — toggle proc_mode dropdown",
+    },
+    {
+      item_code: "A6-SCAF",
+      wbs_code: "A.6",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-6",
+      description: "Exterior Fixed Scaffolding (Area x Superstructure Mths)",
+      formula_code: "PRELIM_SCAFFOLD_AREA_MTH",
+      expression_override: null,
+      inputs: { perimeter_m: 120, height_m: 40, elevation_coverage: 1.0 },
+      manual_quantity: null,
+      unit: "m2.month",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 10000,
+      unit_rate_usd: 0.625,
+      opt_quantity: null,
+      schedule_start_month: 5,
+      schedule_end_month: 12,
+      notes: "Linked to 01_OUTLINE superstructure_months | Synthetic placeholder rate",
+    },
+    {
+      item_code: "A7-EQP",
+      wbs_code: "A.7",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-7",
+      description: "Tower Crane / Hoist Utilization",
+      formula_code: "PRELIM_EQUIP_UNIT_MONTH",
+      expression_override: null,
+      inputs: { unit_count: 2, active_months: 12 },
+      manual_quantity: null,
+      unit: "unit.month",
+      rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 10000,
+      unit_rate_usd: 10000,
+      opt_quantity: null,
+      schedule_start_month: 4,
+      schedule_end_month: 15,
+      notes: "Synthetic placeholder rate",
+    },
+    {
+      item_code: "A9-FUEL",
+      wbs_code: "A.9.1",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-9",
+      description: "Equipment Fuel Consumption (from A7-EQP)",
+      formula_code: null,
+      expression_override: 'roundup(ref("A7-EQP.qty") * liters_per_hr * hrs_per_day * workdays_per_month, 0)',
+      inputs: { liters_per_hr: 10, hrs_per_day: 8, workdays_per_month: 26 },
+      manual_quantity: null,
+      unit: "liter",
+      rounding_mode: "roundup_0",
+      currency: "IDR",
+      unit_rate_native: 10000,
+      unit_rate_usd: 0.625,
+      opt_quantity: null,
+      schedule_start_month: 4,
+      schedule_end_month: 15,
+      notes: "Derived from A7-EQP | Synthetic placeholder rate",
+    },
+    {
+      item_code: "A9-PWR",
+      wbs_code: "A.9.2",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-9",
+      description: "Temporary Power Consumption (Site + Office)",
+      formula_code: "PRELIM_POWER_KWH",
+      expression_override: null,
+      inputs: {
+        connected_kw: 120,
+        load_factor: 0.6,
+        hrs_per_day: 10,
+        days_per_month: 26,
+        office_kwh_per_worker: 20,
+      },
+      manual_quantity: null,
+      unit: "kWh",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 2000,
+      unit_rate_usd: 0.125,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 18,
+      notes: "Linked to workers_avg & duration_months | Synthetic placeholder rate",
+    },
+    {
+      item_code: "A10-PLMB",
+      wbs_code: "A.10",
+      work_package: "Prelim: Temp. Works",
+      section_code: "A-10",
+      description: "Water Plumbing Accessories Allowance (20% of Pipe)",
+      formula_code: "PRELIM_PLUMBING_ACCESSORIES",
+      expression_override: null,
+      inputs: { pipe_subtotal: 50000000, allowance_pct: 20 },
+      manual_quantity: null,
+      unit: "LS",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 0,
+      unit_rate_usd: 0,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 18,
+      notes: "Cost formula with IFERROR | Synthetic placeholder input",
+    },
+    {
+      item_code: "C3-CAMP",
+      wbs_code: "C.3",
+      work_package: "Prelim: Worker's Facility",
+      section_code: "C-3",
+      description: "Worker Accommodation (Bedeng) Floor Area",
+      formula_code: "PRELIM_WORKERS_FACILITY_SQM",
+      expression_override: null,
+      inputs: { sqm_per_worker: 2, common_facility_sqm: 100 },
+      manual_quantity: null,
+      unit: "m2",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 1000000,
+      unit_rate_usd: 62.5,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 18,
+      notes: "Linked to 01_OUTLINE facility_capacity_workers | Synthetic placeholder rate",
+    },
+    {
+      item_code: "B1-STF",
+      wbs_code: "B.1",
+      work_package: "Prelim: Site Expenses",
+      section_code: "B-1",
+      description: "Site Management Staff (Primary vs Optimized)",
+      formula_code: "PRELIM_STAFF_MANMONTH",
+      expression_override: null,
+      inputs: { headcount: 10, active_months: 18, precon_lead_months: 2, effective_rate: 1.0 },
+      manual_quantity: null,
+      unit: "man.month",
+      rounding_mode: null,
+      currency: "IDR",
+      unit_rate_native: 10000000,
+      unit_rate_usd: 625,
+      opt_quantity: 160,
+      schedule_start_month: 1,
+      schedule_end_month: 18,
+      notes: "Optimized qty compares reduced staffing | Synthetic placeholder rate",
+    },
+    {
+      item_code: "B3-IT",
+      wbs_code: "B.3",
+      work_package: "Prelim: Site Expenses",
+      section_code: "B-3",
+      description: "Site IT Workstations & Licenses",
+      formula_code: "PRELIM_IT_WORKSTATIONS",
+      expression_override: null,
+      inputs: { staff_headcount: 10, devices_per_staff: 1 },
+      manual_quantity: null,
+      unit: "unit.month",
+      rounding_mode: null,
+      currency: "JPY",
+      unit_rate_native: 10000,
+      unit_rate_usd: 65.625,
+      opt_quantity: null,
+      schedule_start_month: 1,
+      schedule_end_month: 18,
+      notes: "Multi-currency JPY demo | Synthetic placeholder rate",
     },
   ];
 }
@@ -184,8 +565,10 @@ export const BoqCalculationPage: React.FC = () => {
   const [dashboard, setDashboard] = useState<ProjectDashboardResponse | null>(null);
   const [formulas, setFormulas] = useState<FormulaTemplate[]>([]);
   const [summary, setSummary] = useState<BOQSummaryResponse | null>(null);
+  const [outlineParams, setOutlineParams] = useState<BOQOutlineParams>(DEFAULT_OUTLINE_PARAMS);
   const [draftInputs, setDraftInputs] = useState<BOQItemInput[]>([]);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [outlineOpen, setOutlineOpen] = useState<boolean>(false);
 
   const [loading, setLoading] = useState(true);
   const [evaluating, setEvaluating] = useState(false);
@@ -198,6 +581,8 @@ export const BoqCalculationPage: React.FC = () => {
   const [wpFilter, setWpFilter] = useState<string>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [ratesOpen, setRatesOpen] = useState(false);
+  const [syncingSchedule, setSyncingSchedule] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -216,6 +601,7 @@ export const BoqCalculationPage: React.FC = () => {
       setDashboard(dashRes);
       setFormulas(formulaRes);
       setSummary(boqRes);
+      setOutlineParams(boqRes.outline_params || DEFAULT_OUTLINE_PARAMS);
       setDraftInputs(boqRes.items.map(rowToInput));
       setSelectedIndex(0);
       setDirty(false);
@@ -239,13 +625,22 @@ export const BoqCalculationPage: React.FC = () => {
 
   const costRestricted = Boolean(summary?.cost_restricted || dashboard?.cost_restricted);
   const canEdit = user?.role === "pm";
+  const displayCur: "USD" | "IDR" = outlineParams.reporting_currency || "USD";
 
-  const runPreviewEvaluate = async (itemsToEval: BOQItemInput[]) => {
+  const updateOutline = <K extends keyof BOQOutlineParams>(key: K, val: BOQOutlineParams[K]) => {
+    setOutlineParams((prev) => ({ ...prev, [key]: val }));
+    setDirty(true);
+  };
+
+  const runPreviewEvaluate = async (
+    itemsToEval: BOQItemInput[],
+    paramsToEval: BOQOutlineParams = outlineParams
+  ) => {
     if (!projectId) return;
     setEvaluating(true);
     setError(null);
     try {
-      const res = await api.evaluateProjectBoq(projectId, itemsToEval, effectiveMode);
+      const res = await api.evaluateProjectBoq(projectId, itemsToEval, effectiveMode, paramsToEval);
       setSummary(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Evaluation failed.");
@@ -263,9 +658,11 @@ export const BoqCalculationPage: React.FC = () => {
         projectId,
         draftInputs,
         summary.boq_version,
-        effectiveMode
+        effectiveMode,
+        outlineParams
       );
       setSummary(saved);
+      setOutlineParams(saved.outline_params || outlineParams);
       setDraftInputs(saved.items.map(rowToInput));
       setDirty(false);
       showToast(`Saved BOQ v${saved.boq_version} (${saved.item_count} line items recalculated).`);
@@ -289,7 +686,7 @@ export const BoqCalculationPage: React.FC = () => {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      showToast(`Downloaded ${filename} with live Excel formulas.`);
+      showToast(`Downloaded ${filename} (multi-sheet with live Excel formulas).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "BOQ Excel export failed.");
     } finally {
@@ -302,8 +699,54 @@ export const BoqCalculationPage: React.FC = () => {
     setDraftInputs(sample);
     setSelectedIndex(0);
     setDirty(true);
-    await runPreviewEvaluate(sample);
+    await runPreviewEvaluate(sample, outlineParams);
     showToast("Loaded sample BOQ rows — click Save BOQ to persist.");
+  };
+
+  const handleLoadPrelimPack = async () => {
+    const prelimPack = buildPrelimStarterPack();
+    const nextParams: BOQOutlineParams = { ...outlineParams, reporting_currency: "IDR" };
+    setOutlineParams(nextParams);
+    setDraftInputs(prelimPack);
+    setSelectedIndex(0);
+    setOutlineOpen(true);
+    setDirty(true);
+    await runPreviewEvaluate(prelimPack, nextParams);
+    showToast("Loaded Prelim (T&E) Pack with synthetic placeholder rates — click Save BOQ to persist.");
+  };
+
+  const handleSyncFromGantt = async () => {
+    if (!projectId) return;
+    setSyncingSchedule(true);
+    setError(null);
+    try {
+      const synced = await api.syncBoqFromSchedule(projectId, effectiveMode);
+      setSummary(synced);
+      setOutlineParams(synced.outline_params || outlineParams);
+      setDraftInputs(synced.items.map(rowToInput));
+      setOutlineOpen(true);
+      setDirty(false);
+      showToast(
+        `Synced 01_OUTLINE phases from Gantt (${synced.outline_params.duration_months} mo) and recalculated ${synced.item_count} item(s).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sync schedule from Gantt.");
+    } finally {
+      setSyncingSchedule(false);
+    }
+  };
+
+  const applyPrivateRateToSelected = (rate: PrivateRateItem) => {
+    if (!draftInputs[selectedIndex]) return;
+    const curr = draftInputs[selectedIndex];
+    updateRowAt(selectedIndex, {
+      currency: rate.currency,
+      unit_rate_native: rate.unit_rate_native,
+      unit_rate_usd: rate.currency === "USD" ? rate.unit_rate_native : curr.unit_rate_usd,
+      unit: rate.unit || curr.unit,
+      section_code: rate.section_code || curr.section_code,
+    });
+    showToast(`Applied private rate ${rate.rate_code} to ${curr.item_code}.`);
   };
 
   const updateRowAt = (idx: number, patch: Partial<BOQItemInput>) => {
@@ -324,6 +767,7 @@ export const BoqCalculationPage: React.FC = () => {
       item_code: `BOQ-${String(nextNum).padStart(2, "0")}`,
       wbs_code: `1.${nextNum}`,
       work_package: "Superstructure",
+      section_code: "",
       description: `New Work Item ${nextNum}`,
       formula_code: defaultTpl ? defaultTpl.code : null,
       expression_override: null,
@@ -331,7 +775,12 @@ export const BoqCalculationPage: React.FC = () => {
       manual_quantity: defaultTpl ? null : 1,
       unit: defaultTpl ? defaultTpl.output_unit : "m3",
       rounding_mode: null,
+      currency: "USD",
+      unit_rate_native: 0,
       unit_rate_usd: 0,
+      opt_quantity: null,
+      schedule_start_month: null,
+      schedule_end_month: null,
       notes: "",
     };
     const next = [...draftInputs, newItem];
@@ -397,6 +846,7 @@ export const BoqCalculationPage: React.FC = () => {
         return (
           row.item_code.toLowerCase().includes(q) ||
           row.wbs_code.toLowerCase().includes(q) ||
+          (row.section_code || "").toLowerCase().includes(q) ||
           row.description.toLowerCase().includes(q) ||
           (row.formula_code || "").toLowerCase().includes(q)
         );
@@ -408,12 +858,23 @@ export const BoqCalculationPage: React.FC = () => {
   const selectedTemplate =
     selectedInput?.formula_code ? formulaMap[selectedInput.formula_code] : undefined;
 
+  const totalBoqDisplay =
+    displayCur === "IDR" ? summary?.total_boq_cost_idr : summary?.total_boq_cost_usd;
+  const totalOptDisplay =
+    displayCur === "IDR" ? summary?.total_optimized_cost_idr : summary?.total_optimized_cost_usd;
+  const prelimDisplay =
+    displayCur === "IDR" ? summary?.prelim_cost_idr : summary?.prelim_cost_usd;
+  const targetPrelimDisplay =
+    displayCur === "IDR" ? summary?.target_prelim_idr : summary?.target_prelim_usd;
+  const costDownDisplay =
+    displayCur === "IDR" ? summary?.cost_down_target_idr : summary?.cost_down_target_usd;
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F4F7FA]">
         <Navbar />
         <div className="max-w-7xl mx-auto p-10 text-center text-sm font-semibold text-slate-500">
-          Loading BOQ Calculation Workspace...
+          Loading BOQ &amp; Preliminaries Workspace...
         </div>
       </div>
     );
@@ -438,7 +899,7 @@ export const BoqCalculationPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Calculator className="w-5 h-5 text-cyan-300" />
                 <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">
-                  {dashboard?.title || "Project"} — BOQ Calculation
+                  {dashboard?.title || "Project"} — BOQ &amp; Preliminaries (T&amp;E)
                 </h1>
               </div>
               <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-white/10 border border-white/15 text-cyan-200">
@@ -457,11 +918,29 @@ export const BoqCalculationPage: React.FC = () => {
               )}
             </div>
             <p className="text-xs text-slate-300">
-              Bottom-up Quantity Takeoff &amp; Costing backed by AST-safe Formula Library and live Excel formula export
+              Multi-currency Quantity Takeoff &amp; Preliminaries (T&amp;E) backed by 01_OUTLINE assumptions, AST Formula Library &amp; multi-sheet live Excel export
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Display Currency Toggle */}
+            <div className="inline-flex rounded-lg overflow-hidden border border-white/20 bg-white/5 text-[11px] font-bold">
+              {(["USD", "IDR"] as const).map((cur) => (
+                <button
+                  key={cur}
+                  type="button"
+                  onClick={() => updateOutline("reporting_currency", cur)}
+                  className={`px-2.5 py-1.5 transition ${
+                    displayCur === cur
+                      ? "bg-amber-400 text-slate-950"
+                      : "text-slate-200 hover:bg-white/10"
+                  }`}
+                >
+                  {cur}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               onClick={() => setLibraryOpen(true)}
@@ -470,6 +949,18 @@ export const BoqCalculationPage: React.FC = () => {
               <BookOpen className="w-3.5 h-3.5 text-cyan-300" />
               <span>Formula Library ({formulas.length})</span>
             </button>
+
+            {canEdit && !costRestricted && (
+              <button
+                type="button"
+                onClick={() => setRatesOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-bold text-amber-200 transition"
+                title="PM-only private unit rate library (stored in server DB only)"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>Private Rates</span>
+              </button>
+            )}
 
             {canEdit && (
               <>
@@ -485,12 +976,22 @@ export const BoqCalculationPage: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => runPreviewEvaluate(draftInputs)}
+                  onClick={handleLoadPrelimPack}
+                  disabled={evaluating}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-bold text-amber-200 transition disabled:opacity-50"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Load Prelim (T&amp;E) Pack</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => runPreviewEvaluate(draftInputs, outlineParams)}
                   disabled={evaluating || draftInputs.length === 0}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 border border-white/15 text-xs font-bold text-white transition disabled:opacity-50"
                 >
                   <Play className="w-3.5 h-3.5 text-emerald-300" />
-                  <span>{evaluating ? "Calculating..." : "Recalculate Preview"}</span>
+                  <span>{evaluating ? "Calculating..." : "Recalculate"}</span>
                 </button>
 
                 <button
@@ -510,7 +1011,7 @@ export const BoqCalculationPage: React.FC = () => {
               onClick={handleExportExcel}
               disabled={exporting}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-sm disabled:opacity-50"
-              title="Export BOQ Calculation to Excel (.xlsx) with active Excel formulas"
+              title="Export multi-sheet workbook (01_OUTLINE, 02_SUMMARY, BOQ Calculation, Work Package Summary, Monthly Schedule Matrix)"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{exporting ? "Exporting..." : "Export Excel (.xlsx)"}</span>
@@ -528,11 +1029,141 @@ export const BoqCalculationPage: React.FC = () => {
           </div>
         )}
 
+        {/* Collapsible 01_OUTLINE Master Assumptions Panel */}
+        <div className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setOutlineOpen((o) => !o)}
+            className="w-full px-4 py-2.5 bg-amber-50/70 hover:bg-amber-50 flex items-center justify-between text-left transition"
+          >
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <SlidersHorizontal className="w-4 h-4 text-amber-700" />
+              <span className="font-extrabold text-slate-900">01_OUTLINE Master Assumptions &amp; FX Rates</span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-amber-200/70 text-amber-900 font-semibold">
+                GFA {outlineParams.gfa_sqm.toLocaleString()} m²
+              </span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-sky-100 text-sky-900 font-semibold">
+                {outlineParams.duration_months} mo
+              </span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                1 USD = Rp {outlineParams.fx_usd_idr.toLocaleString()}
+              </span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                1 JPY = Rp {outlineParams.fx_jpy_idr.toLocaleString()}
+              </span>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                Target Prelim {outlineParams.target_prelim_pct}%
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={syncingSchedule}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSyncFromGantt();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold transition disabled:opacity-50"
+                  title="Pull phase start/end months and total duration from Gantt ProjectTask schedule"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingSchedule ? "animate-spin" : ""}`} />
+                  <span>{syncingSchedule ? "Syncing..." : "Sync from Gantt"}</span>
+                </button>
+              )}
+              {outlineOpen ? (
+                <ChevronUp className="w-4 h-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500" />
+              )}
+            </div>
+          </button>
+
+          {outlineOpen && (
+            <div className="p-4 border-t border-amber-200 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                {[
+                  { label: "GFA (m2)", key: "gfa_sqm" as const },
+                  { label: "Site Area (m2)", key: "site_area_sqm" as const },
+                  { label: "Floors", key: "floors" as const },
+                  { label: "Duration (mths)", key: "duration_months" as const },
+                  { label: "Workers Avg", key: "workers_avg" as const },
+                  { label: "Facility Cap", key: "facility_capacity_workers" as const },
+                  { label: "FX USD / IDR", key: "fx_usd_idr" as const },
+                  { label: "FX JPY / IDR", key: "fx_jpy_idr" as const },
+                  { label: "FX SGD / IDR", key: "fx_sgd_idr" as const },
+                  { label: "Target Prelim (%)", key: "target_prelim_pct" as const },
+                  { label: "Workers Peak", key: "workers_peak" as const },
+                  ...(!costRestricted
+                    ? [{ label: "Project Value (IDR)", key: "project_value_idr" as const }]
+                    : []),
+                ].map((f) => (
+                  <div key={f.key}>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                      {f.label}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      disabled={!canEdit}
+                      value={outlineParams[f.key]}
+                      onChange={(e) => updateOutline(f.key, Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/70 text-xs font-semibold tabular-nums disabled:bg-slate-50"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100 text-xs">
+                {(
+                  [
+                    ["Excavation", "excavation_start_month", "excavation_end_month"],
+                    ["Substructure", "substructure_start_month", "substructure_end_month"],
+                    ["Superstructure", "superstructure_start_month", "superstructure_end_month"],
+                    ["MEP Works", "mep_start_month", "mep_end_month"],
+                    ["Finishing", "finishing_start_month", "finishing_end_month"],
+                  ] as const
+                ).map(([lbl, sk, ek]) => (
+                  <div key={lbl} className="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-800">{lbl}</span>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                        {phaseMonths(outlineParams[sk], outlineParams[ek])} mo
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        step="0.5"
+                        disabled={!canEdit}
+                        value={outlineParams[sk]}
+                        onChange={(e) => updateOutline(sk, Number(e.target.value))}
+                        className="w-full px-1.5 py-1 rounded border border-amber-300 bg-amber-50 text-[11px] tabular-nums"
+                        title="Start Month"
+                      />
+                      <span className="text-slate-400">–</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        disabled={!canEdit}
+                        value={outlineParams[ek]}
+                        onChange={(e) => updateOutline(ek, Number(e.target.value))}
+                        className="w-full px-1.5 py-1 rounded border border-amber-300 bg-amber-50 text-[11px] tabular-nums"
+                        title="End Month"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* KPI & Benchmark Comparison Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              BOQ Line Items
+              Line Items &amp; Status
             </div>
             <div className="mt-1 flex items-baseline gap-2 tabular-nums">
               <span className="text-2xl font-extrabold text-slate-900">
@@ -552,61 +1183,76 @@ export const BoqCalculationPage: React.FC = () => {
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Bottom-Up BOQ Total
+              Primary Total ({displayCur})
             </div>
             <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums">
-              {costRestricted
-                ? "Restricted"
-                : summary?.total_boq_cost_usd != null
-                ? `$${summary.total_boq_cost_usd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
-                : "$0"}
+              {costRestricted ? "Restricted" : formatMoney(totalBoqDisplay, displayCur)}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              {costRestricted ? "Commercial costs hidden for CM role" : "Sum of Quantity × Unit Rate"}
+              {costRestricted
+                ? "Commercial costs hidden for CM role"
+                : totalOptDisplay != null && totalBoqDisplay != null && totalOptDisplay !== totalBoqDisplay
+                ? `Optimized: ${formatMoney(totalOptDisplay, displayCur)}`
+                : "Multi-currency converted total"}
             </div>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Parametric Benchmark
+              Preliminaries Subtotal ({displayCur})
             </div>
             <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums">
-              {costRestricted
-                ? "Restricted"
-                : summary?.parametric_cost_usd != null
-                ? `$${summary.parametric_cost_usd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
-                : "—"}
+              {costRestricted ? "Restricted" : formatMoney(prelimDisplay, displayCur)}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              Top-down baseline from Estimation Engine
+              {costRestricted
+                ? "T&E + Facility + Site Expenses"
+                : targetPrelimDisplay != null
+                ? `Target (${outlineParams.target_prelim_pct}%): ${formatMoney(targetPrelimDisplay, displayCur)}`
+                : "Set Project Value in 01_OUTLINE"}
             </div>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Variance vs Benchmark
+              {prelimDisplay && prelimDisplay > 0 ? "Cost Down Headroom" : "Variance vs Benchmark"}
             </div>
             <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-              <span
-                className={`text-2xl font-extrabold ${
-                  costRestricted || summary?.variance_pct == null
-                    ? "text-slate-400"
-                    : Math.abs(summary.variance_pct) <= 10
-                    ? "text-emerald-600"
-                    : "text-amber-600"
-                }`}
-              >
-                {costRestricted || summary?.variance_pct == null
-                  ? "—"
-                  : `${summary.variance_pct > 0 ? "+" : ""}${summary.variance_pct}%`}
-              </span>
+              {costRestricted ? (
+                <span className="text-2xl font-extrabold text-slate-400">—</span>
+              ) : prelimDisplay && prelimDisplay > 0 && costDownDisplay != null ? (
+                <span
+                  className={`text-2xl font-extrabold ${
+                    costDownDisplay >= 0 ? "text-emerald-600" : "text-red-600"
+                  }`}
+                >
+                  {costDownDisplay >= 0 ? "+" : ""}
+                  {formatMoney(costDownDisplay, displayCur)}
+                </span>
+              ) : (
+                <span
+                  className={`text-2xl font-extrabold ${
+                    summary?.variance_pct == null
+                      ? "text-slate-400"
+                      : Math.abs(summary.variance_pct) <= 10
+                      ? "text-emerald-600"
+                      : "text-amber-600"
+                  }`}
+                >
+                  {summary?.variance_pct == null
+                    ? "—"
+                    : `${summary.variance_pct > 0 ? "+" : ""}${summary.variance_pct}%`}
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
               {costRestricted
                 ? "Engineering quantity view"
-                : summary?.variance_usd != null
-                ? `${summary.variance_usd > 0 ? "+" : ""}$${summary.variance_usd.toLocaleString()} delta`
-                : "Add priced BOQ rows to compare"}
+                : prelimDisplay && prelimDisplay > 0
+                ? "Target Prelim minus Primary Prelim"
+                : summary?.parametric_cost_usd != null
+                ? `Parametric: $${summary.parametric_cost_usd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                : "Add priced rows to compare"}
             </div>
           </div>
         </div>
@@ -624,8 +1270,9 @@ export const BoqCalculationPage: React.FC = () => {
           >
             All Packages ({draftInputs.length})
           </button>
-          {(summary?.work_package_breakdown || WORK_PACKAGES.map((wp) => ({ work_package: wp, item_count: 0, total_cost_usd: null, cost_share_pct: null, parametric_cost_usd: null, variance_pct: null }))).map((wp) => {
+          {(summary?.work_package_breakdown || []).map((wp) => {
             const active = wpFilter === wp.work_package;
+            const wpCost = displayCur === "IDR" ? wp.total_cost_idr : wp.total_cost_usd;
             return (
               <button
                 key={wp.work_package}
@@ -634,14 +1281,16 @@ export const BoqCalculationPage: React.FC = () => {
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition border ${
                   active
                     ? "bg-teal-600 text-white border-teal-600"
+                    : wp.work_package.startsWith("Prelim:")
+                    ? "bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100"
                     : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                 }`}
               >
                 <span>{wp.work_package}</span>
                 <span className="ml-1.5 opacity-80 tabular-nums">({wp.item_count})</span>
-                {!costRestricted && wp.total_cost_usd !== null && wp.total_cost_usd > 0 && (
+                {!costRestricted && wpCost !== null && wpCost > 0 && (
                   <span className="ml-1.5 font-bold tabular-nums">
-                    · ${wp.total_cost_usd.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                    · {formatMoney(wpCost, displayCur)}
                   </span>
                 )}
               </button>
@@ -660,7 +1309,7 @@ export const BoqCalculationPage: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter item code, WBS, description, or formula..."
+                  placeholder="Filter item code, section, WBS, description, or formula..."
                   className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
@@ -671,7 +1320,7 @@ export const BoqCalculationPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1B3A] hover:bg-slate-800 text-white text-xs font-bold transition"
                 >
                   <Plus className="w-3.5 h-3.5 text-cyan-300" />
-                  <span>Add BOQ Item</span>
+                  <span>Add Item</span>
                 </button>
               )}
             </div>
@@ -680,13 +1329,21 @@ export const BoqCalculationPage: React.FC = () => {
               <div className="p-10 text-center space-y-3">
                 <Calculator className="w-10 h-10 text-slate-300 mx-auto" />
                 <div className="text-sm font-bold text-slate-700">
-                  No BOQ calculation rows yet
+                  No BOQ or Preliminaries rows yet
                 </div>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Start adding line items backed by the Formula Library, or load the sample BOQ pack to see multi-item cross references (like rebar auto-derived from concrete volume).
+                  Load the Prelim (T&amp;E) Pack to explore multi-currency A/B/C-series templates tied to 01_OUTLINE, or load the permanent BOQ sample.
                 </p>
                 {canEdit && (
-                  <div className="flex items-center justify-center gap-2 pt-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleLoadPrelimPack}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      Load Prelim (T&amp;E) Pack
+                    </button>
                     <button
                       type="button"
                       onClick={handleLoadStarterSample}
@@ -694,14 +1351,6 @@ export const BoqCalculationPage: React.FC = () => {
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       Load Sample BOQ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleAddRow}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Blank Row
                     </button>
                   </div>
                 )}
@@ -717,8 +1366,8 @@ export const BoqCalculationPage: React.FC = () => {
                       <th className="py-2.5 px-3 text-right">Quantity</th>
                       {!costRestricted && (
                         <>
-                          <th className="py-2.5 px-3 text-right">Rate (USD)</th>
-                          <th className="py-2.5 px-3 text-right">Total (USD)</th>
+                          <th className="py-2.5 px-3 text-right">Native Rate</th>
+                          <th className="py-2.5 px-3 text-right">Total ({displayCur})</th>
                         </>
                       )}
                       <th className="py-2.5 px-2 text-center">Status</th>
@@ -731,6 +1380,10 @@ export const BoqCalculationPage: React.FC = () => {
                       const isSelected = idx === selectedIndex;
                       const qtyDisplay = ev ? ev.computed_quantity : row.manual_quantity ?? 0;
                       const statusLabel = ev ? ev.eval_status : dirty ? "PENDING" : "OK";
+                      const rowCur: BOQCurrencyType = row.currency || "USD";
+                      const nativeRateVal = row.unit_rate_native ?? row.unit_rate_usd ?? 0;
+                      const rowTotalDisplay =
+                        displayCur === "IDR" ? ev?.total_cost_idr : ev?.total_cost_usd;
 
                       return (
                         <tr
@@ -746,10 +1399,18 @@ export const BoqCalculationPage: React.FC = () => {
                             <div className="font-mono font-bold text-slate-900">
                               {row.item_code}
                             </div>
-                            <div className="text-[10px] text-slate-400">WBS {row.wbs_code}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {row.section_code ? `${row.section_code} · ` : ""}WBS {row.wbs_code}
+                            </div>
                           </td>
                           <td className="py-2.5 px-2 align-top">
-                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[11px] font-semibold text-slate-700">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                row.work_package.startsWith("Prelim:")
+                                  ? "bg-amber-100 text-amber-900"
+                                  : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
                               {row.work_package}
                             </span>
                           </td>
@@ -776,6 +1437,11 @@ export const BoqCalculationPage: React.FC = () => {
                                   ← {ev.depends_on_codes.join(", ")}
                                 </span>
                               )}
+                              {row.opt_quantity != null && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
+                                  Opt: {row.opt_quantity}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="py-2.5 px-3 align-top text-right tabular-nums">
@@ -787,20 +1453,11 @@ export const BoqCalculationPage: React.FC = () => {
                           {!costRestricted && (
                             <>
                               <td className="py-2.5 px-3 align-top text-right tabular-nums text-slate-700">
-                                ${(row.unit_rate_usd || 0).toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
+                                <div>{formatNativeRate(nativeRateVal, rowCur)}</div>
+                                <div className="text-[10px] text-slate-400">{rowCur}</div>
                               </td>
                               <td className="py-2.5 px-3 align-top text-right tabular-nums font-bold text-slate-900">
-                                $
-                                {(
-                                  ev?.total_cost_usd ??
-                                  qtyDisplay * (row.unit_rate_usd || 0)
-                                ).toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
+                                {formatMoney(rowTotalDisplay ?? null, displayCur)}
                               </td>
                             </>
                           )}
@@ -855,7 +1512,7 @@ export const BoqCalculationPage: React.FC = () => {
           <div className="xl:col-span-4 bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-4 sticky top-20">
             {!selectedInput ? (
               <div className="py-8 text-center text-xs text-slate-500">
-                Select a BOQ row on the left to inspect or edit its formula parameters.
+                Select a row on the left to inspect or edit its formula parameters.
               </div>
             ) : (
               <>
@@ -878,17 +1535,30 @@ export const BoqCalculationPage: React.FC = () => {
                 </div>
 
                 {/* Metadata Fields */}
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-3 gap-2">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Item Code (for ref)
+                      Item Code
                     </label>
                     <input
                       type="text"
                       disabled={!canEdit}
                       value={selectedInput.item_code}
                       onChange={(e) => updateRowAt(selectedIndex, { item_code: e.target.value })}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-xs disabled:bg-slate-50"
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono text-xs disabled:bg-slate-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Section
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!canEdit}
+                      placeholder="A-4 / B-1"
+                      value={selectedInput.section_code || ""}
+                      onChange={(e) => updateRowAt(selectedIndex, { section_code: e.target.value })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 text-xs disabled:bg-slate-50"
                     />
                   </div>
                   <div>
@@ -900,10 +1570,10 @@ export const BoqCalculationPage: React.FC = () => {
                       disabled={!canEdit}
                       value={selectedInput.wbs_code}
                       onChange={(e) => updateRowAt(selectedIndex, { wbs_code: e.target.value })}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs disabled:bg-slate-50"
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 text-xs disabled:bg-slate-50"
                     />
                   </div>
-                  <div className="col-span-2">
+                  <div className="col-span-3">
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                       Work Package
                     </label>
@@ -912,7 +1582,7 @@ export const BoqCalculationPage: React.FC = () => {
                       value={selectedInput.work_package}
                       onChange={(e) =>
                         updateRowAt(selectedIndex, {
-                          work_package: e.target.value as WorkPackageTaskType,
+                          work_package: e.target.value as BOQWorkPackageType,
                         })
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white disabled:bg-slate-50"
@@ -924,7 +1594,7 @@ export const BoqCalculationPage: React.FC = () => {
                       ))}
                     </select>
                   </div>
-                  <div className="col-span-2">
+                  <div className="col-span-3">
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                       Description
                     </label>
@@ -987,7 +1657,6 @@ export const BoqCalculationPage: React.FC = () => {
                     </optgroup>
                   </select>
 
-                  {/* Formula Expression Display or Editor */}
                   {selectedInput.formula_code && selectedTemplate && (
                     <div className="px-3 py-2 rounded-lg bg-slate-900 text-cyan-200 font-mono text-[11px] overflow-x-auto">
                       = {selectedTemplate.expression}
@@ -1004,7 +1673,7 @@ export const BoqCalculationPage: React.FC = () => {
                           updateRowAt(selectedIndex, { expression_override: e.target.value })
                         }
                         className="w-full px-2.5 py-1.5 rounded-lg border border-purple-300 bg-purple-50/40 font-mono text-xs"
-                        placeholder='e.g. ref("CON-01.qty") * 135 * 1.04'
+                        placeholder='e.g. roundup(param("gfa_sqm") * 0.25, -2)'
                       />
                       {canEdit && draftInputs.length > 1 && (
                         <div className="flex flex-wrap items-center gap-1">
@@ -1043,26 +1712,48 @@ export const BoqCalculationPage: React.FC = () => {
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         {selectedTemplate.variables_schema.map((v) => (
-                          <div key={v.name}>
+                          <div key={v.name} className={v.options ? "col-span-2" : ""}>
                             <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
                               {v.label}{" "}
                               {v.unit && <span className="text-slate-400">({v.unit})</span>}
                             </label>
-                            <input
-                              type="number"
-                              step="any"
-                              disabled={!canEdit}
-                              value={selectedInput.inputs[v.name] ?? v.default ?? 0}
-                              onChange={(e) =>
-                                updateRowAt(selectedIndex, {
-                                  inputs: {
-                                    ...selectedInput.inputs,
-                                    [v.name]: Number(e.target.value),
-                                  },
-                                })
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums disabled:bg-slate-50"
-                            />
+                            {v.options && v.options.length > 0 ? (
+                              <select
+                                disabled={!canEdit}
+                                value={selectedInput.inputs[v.name] ?? v.default ?? 0}
+                                onChange={(e) =>
+                                  updateRowAt(selectedIndex, {
+                                    inputs: {
+                                      ...selectedInput.inputs,
+                                      [v.name]: Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-orange-50/80 text-xs font-bold text-slate-900 disabled:bg-slate-50"
+                              >
+                                {v.options.map((opt) => (
+                                  <option key={opt.label} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="number"
+                                step="any"
+                                disabled={!canEdit}
+                                value={selectedInput.inputs[v.name] ?? v.default ?? 0}
+                                onChange={(e) =>
+                                  updateRowAt(selectedIndex, {
+                                    inputs: {
+                                      ...selectedInput.inputs,
+                                      [v.name]: Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/60 text-xs font-semibold tabular-nums disabled:bg-slate-50"
+                              />
+                            )}
                           </div>
                         ))}
                       </div>
@@ -1091,7 +1782,7 @@ export const BoqCalculationPage: React.FC = () => {
                                   },
                                 })
                               }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums disabled:bg-slate-50"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/60 text-xs font-semibold tabular-nums disabled:bg-slate-50"
                             />
                           </div>
                         ))}
@@ -1110,12 +1801,12 @@ export const BoqCalculationPage: React.FC = () => {
                         onChange={(e) =>
                           updateRowAt(selectedIndex, { manual_quantity: Number(e.target.value) })
                         }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold tabular-nums"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/60 text-xs font-bold tabular-nums"
                       />
                     </div>
                   )}
 
-                  {/* Unit & Commercial Rate */}
+                  {/* Unit, Currency & Native Rate */}
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
@@ -1129,24 +1820,108 @@ export const BoqCalculationPage: React.FC = () => {
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
                       />
                     </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Optimized Qty (Opt.)
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        disabled={!canEdit}
+                        placeholder="Same as primary"
+                        value={selectedInput.opt_quantity ?? ""}
+                        onChange={(e) =>
+                          updateRowAt(selectedIndex, {
+                            opt_quantity: e.target.value === "" ? null : Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs tabular-nums"
+                      />
+                    </div>
+
                     {!costRestricted && (
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                          Unit Rate (USD)
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min={0}
-                          disabled={!canEdit}
-                          value={selectedInput.unit_rate_usd}
-                          onChange={(e) =>
-                            updateRowAt(selectedIndex, { unit_rate_usd: Number(e.target.value) })
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums"
-                        />
-                      </div>
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Currency
+                          </label>
+                          <select
+                            disabled={!canEdit}
+                            value={selectedInput.currency || "USD"}
+                            onChange={(e) =>
+                              updateRowAt(selectedIndex, {
+                                currency: e.target.value as BOQCurrencyType,
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-orange-50/70 text-xs font-bold"
+                          >
+                            {CURRENCIES.map((cur) => (
+                              <option key={cur} value={cur}>
+                                {cur}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Native Rate ({selectedInput.currency || "USD"})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min={0}
+                            disabled={!canEdit}
+                            value={selectedInput.unit_rate_native ?? selectedInput.unit_rate_usd ?? 0}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              updateRowAt(selectedIndex, {
+                                unit_rate_native: n,
+                                unit_rate_usd: (selectedInput.currency || "USD") === "USD" ? n : selectedInput.unit_rate_usd,
+                              });
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/60 text-xs font-semibold tabular-nums"
+                          />
+                        </div>
+                      </>
                     )}
+
+                    {/* Time-Phased Monthly Window */}
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Start Month (Opt.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        disabled={!canEdit}
+                        placeholder="e.g. 1"
+                        value={selectedInput.schedule_start_month ?? ""}
+                        onChange={(e) =>
+                          updateRowAt(selectedIndex, {
+                            schedule_start_month: e.target.value === "" ? null : Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        End Month (Opt.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        disabled={!canEdit}
+                        placeholder="e.g. 12"
+                        value={selectedInput.schedule_end_month ?? ""}
+                        onChange={(e) =>
+                          updateRowAt(selectedIndex, {
+                            schedule_end_month: e.target.value === "" ? null : Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs tabular-nums"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1183,7 +1958,7 @@ export const BoqCalculationPage: React.FC = () => {
                 {canEdit && (
                   <button
                     type="button"
-                    onClick={() => runPreviewEvaluate(draftInputs)}
+                    onClick={() => runPreviewEvaluate(draftInputs, outlineParams)}
                     disabled={evaluating}
                     className="w-full py-2 rounded-lg bg-[#0B1B3A] hover:bg-slate-800 text-white text-xs font-bold transition disabled:opacity-50"
                   >
@@ -1208,6 +1983,16 @@ export const BoqCalculationPage: React.FC = () => {
           showToast(`Formula ${created.code} v${created.version} added to Formula Library.`);
         }}
       />
+
+      {canEdit && !costRestricted && (
+        <PrivateRateLibraryDrawer
+          open={ratesOpen}
+          onClose={() => setRatesOpen(false)}
+          selectedRowCode={selectedInput?.item_code || null}
+          onApplyRateToRow={selectedInput ? applyPrivateRateToSelected : undefined}
+          onNotice={showToast}
+        />
+      )}
 
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-[#0B1B3A] text-white text-xs font-semibold shadow-2xl border border-cyan-400/30 max-w-md">

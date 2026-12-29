@@ -4,7 +4,12 @@ import type {
   BenchmarkExcelUploadResponse,
   BenchmarkSyncResponse,
   BOQItemInput,
+  BOQOutlineParams,
   BOQSummaryResponse,
+  PrivateRateCreatePayload,
+  PrivateRateImportResponse,
+  PrivateRateItem,
+  PrivateRateTierResolveResponse,
   ChangePasswordResponse,
   ChatCitation,
   ChatHistoryResponse,
@@ -660,6 +665,7 @@ export const api = {
     inputs: Record<string, number>;
     rounding_mode: FormulaRoundingMode;
     ref_values?: Record<string, number>;
+    params?: Record<string, number>;
   }) =>
     apiFetch<FormulaPreviewResponse>("/api/formulas/preview", {
       method: "POST",
@@ -671,11 +677,16 @@ export const api = {
     return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq${qs}`);
   },
 
-  evaluateProjectBoq: (projectId: string, items: BOQItemInput[], mode?: ViewModeType) => {
+  evaluateProjectBoq: (
+    projectId: string,
+    items: BOQItemInput[],
+    mode?: ViewModeType,
+    outlineParams?: BOQOutlineParams
+  ) => {
     const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
     return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq/evaluate${qs}`, {
       method: "POST",
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ items, outline_params: outlineParams ?? null }),
     });
   },
 
@@ -683,7 +694,8 @@ export const api = {
     projectId: string,
     items: BOQItemInput[],
     expectedBoqVersion?: number,
-    mode?: ViewModeType
+    mode?: ViewModeType,
+    outlineParams?: BOQOutlineParams
   ) => {
     const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
     return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq${qs}`, {
@@ -691,6 +703,7 @@ export const api = {
       body: JSON.stringify({
         items,
         expected_boq_version: expectedBoqVersion ?? null,
+        outline_params: outlineParams ?? null,
       }),
     });
   },
@@ -719,6 +732,87 @@ export const api = {
     return {
       blob: await resp.blob(),
       filename: match ? match[1] : "PLANIE_BOQ.xlsx",
+    };
+  },
+
+  syncBoqFromSchedule: (projectId: string, mode?: ViewModeType) => {
+    const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq/sync-schedule${qs}`, {
+      method: "POST",
+    });
+  },
+
+  listPrivateRates: (params?: { category?: string; section_code?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.section_code) qs.set("section_code", params.section_code);
+    if (params?.search) qs.set("search", params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<PrivateRateItem[]>(`/api/rates${suffix}`);
+  },
+
+  createPrivateRate: (payload: PrivateRateCreatePayload) =>
+    apiFetch<PrivateRateItem>("/api/rates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deletePrivateRate: (rateCode: string) =>
+    apiFetch<{ rate_code: string; is_active: boolean }>(
+      `/api/rates/${encodeURIComponent(rateCode)}`,
+      { method: "DELETE" }
+    ),
+
+  resolvePrivateRateTier: (rateCode: string, lookupValue: number) =>
+    apiFetch<PrivateRateTierResolveResponse>(
+      `/api/rates/${encodeURIComponent(rateCode)}/resolve-tier`,
+      {
+        method: "POST",
+        body: JSON.stringify({ lookup_value: lookupValue }),
+      }
+    ),
+
+  importPrivateRates: async (
+    file: File,
+    sourceTag = "ui_upload"
+  ): Promise<PrivateRateImportResponse> => {
+    const token = getStoredToken();
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("source_tag", sourceTag);
+    const resp = await fetch("/api/rates/import", {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    if (!resp.ok) {
+      let detail = `Rate import failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (err?.detail) detail = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return resp.json();
+  },
+
+  downloadPrivateRateTemplate: async (
+    format: "xlsx" | "csv" = "xlsx"
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const resp = await fetch(`/api/rates/template?format=${format}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      throw new Error(`Template download failed (${resp.status})`);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    return {
+      blob: await resp.blob(),
+      filename: match ? match[1] : `PLANIE_Private_Rate_Template.${format}`,
     };
   },
 };

@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 import math
 import operator
 import re
@@ -16,7 +17,43 @@ MAX_BASE_FOR_POWER = 1e6
 _IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 ROUNDING_MODES: frozenset[str] = frozenset(
-    {"none", "round_0", "round_2", "round_3", "ceil", "floor"}
+    {
+        "none",
+        "round_0",
+        "round_2",
+        "round_3",
+        "ceil",
+        "floor",
+        "roundup_0",
+        "roundup_neg1",
+        "roundup_neg2",
+        "roundup_neg5",
+    }
+)
+
+ALLOWED_OUTLINE_PARAMS: frozenset[str] = frozenset(
+    {
+        "gfa_sqm",
+        "site_area_sqm",
+        "footprint_sqm",
+        "floors",
+        "duration_months",
+        "precon_months",
+        "excavation_months",
+        "substructure_months",
+        "superstructure_months",
+        "mep_months",
+        "finishing_months",
+        "workers_avg",
+        "workers_peak",
+        "facility_capacity_workers",
+        "target_prelim_pct",
+        "project_value_idr",
+        "budget_factor",
+        "fx_usd_idr",
+        "fx_jpy_idr",
+        "fx_sgd_idr",
+    }
 )
 
 
@@ -36,6 +73,38 @@ def _safe_round(val: Any, ndigits: Any = 0) -> float:
     return float(round(float(val), int(ndigits)))
 
 
+def _decimal_round_mode(val: Any, ndigits: Any, mode: str) -> float:
+    num = float(val)
+    if not math.isfinite(num):
+        raise FormulaEvaluationError("Cannot round a non-finite number.")
+    if num == 0.0:
+        return 0.0
+    digits = int(ndigits)
+    if abs(digits) > 12:
+        raise FormulaEvaluationError("Rounding digits out of supported range [-12, 12].")
+    dec = Decimal(str(num))
+    quant = Decimal(1).scaleb(-digits)
+    return float(dec.quantize(quant, rounding=mode))
+
+
+def _safe_roundup(val: Any, ndigits: Any = 0) -> float:
+    """Excel-compatible ROUNDUP (away from zero), supporting negative ndigits (-1, -2, -5)."""
+    return _decimal_round_mode(val, ndigits, ROUND_UP)
+
+
+def _safe_rounddown(val: Any, ndigits: Any = 0) -> float:
+    """Excel-compatible ROUNDDOWN (toward zero), supporting negative ndigits (-1, -2, -5)."""
+    return _decimal_round_mode(val, ndigits, ROUND_DOWN)
+
+
+def _safe_clamp(val: Any, low: Any, high: Any) -> float:
+    lo = float(low)
+    hi = float(high)
+    if lo > hi:
+        raise FormulaEvaluationError("clamp() lower bound cannot exceed upper bound.")
+    return float(min(max(float(val), lo), hi))
+
+
 def _safe_sqrt(val: Any) -> float:
     num = float(val)
     if num < 0:
@@ -51,15 +120,20 @@ def _safe_sum(*args: Any) -> float:
 
 SAFE_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "round": _safe_round,
+    "roundup": _safe_roundup,
+    "rounddown": _safe_rounddown,
     "ceil": lambda x: float(math.ceil(float(x))),
     "floor": lambda x: float(math.floor(float(x))),
     "min": lambda *args: float(min(float(a) for a in args)),
     "max": lambda *args: float(max(float(a) for a in args)),
+    "clamp": _safe_clamp,
     "abs": lambda x: float(abs(float(x))),
     "sqrt": _safe_sqrt,
     "sum": _safe_sum,
     "if_else": _safe_if_else,
 }
+
+_SPECIAL_CALLS: frozenset[str] = frozenset({"ref", "param", "iferror"})
 
 SAFE_CONSTANTS: dict[str, float] = {
     "pi": math.pi,
@@ -124,6 +198,17 @@ def parse_ref_target(raw_target: str) -> ParsedRef:
     return ParsedRef(item_code=code, field=field_norm)
 
 
+def parse_param_target(raw_target: str) -> str:
+    cleaned = (raw_target or "").strip()
+    if not cleaned or not _IDENTIFIER_RE.match(cleaned):
+        raise FormulaSyntaxError(f"Invalid param(...) key '{raw_target}'.")
+    if cleaned not in ALLOWED_OUTLINE_PARAMS:
+        raise FormulaSyntaxError(
+            f"Unknown outline parameter '{cleaned}'. Allowed: {sorted(ALLOWED_OUTLINE_PARAMS)}"
+        )
+    return cleaned
+
+
 def _parse_and_validate_ast(expression: str) -> ast.Expression:
     expr_str = (expression or "").strip()
     if not expr_str:
@@ -181,48 +266,77 @@ def _parse_and_validate_ast(expression: str) -> ast.Expression:
             if node.keywords:
                 raise FormulaSyntaxError("Keyword arguments are not supported in formulas.")
             fname = node.func.id
-            if fname != "ref" and fname not in SAFE_FUNCTIONS:
+            if fname not in _SPECIAL_CALLS and fname not in SAFE_FUNCTIONS:
                 raise FormulaSyntaxError(f"Function '{fname}' is not allowed in formulas.")
             if fname == "ref":
                 if len(node.args) != 1 or not (
                     isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
                 ):
-                    raise FormulaSyntaxError('ref(...) requires a single string literal, e.g. ref("STR-01").')
+                    raise FormulaSyntaxError(
+                        'ref(...) requires a single string literal, e.g. ref("STR-01").'
+                    )
                 parse_ref_target(node.args[0].value)
+            elif fname == "param":
+                if len(node.args) != 1 or not (
+                    isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+                ):
+                    raise FormulaSyntaxError(
+                        'param(...) requires a single string literal, e.g. param("gfa_sqm").'
+                    )
+                parse_param_target(node.args[0].value)
+            elif fname == "iferror":
+                if len(node.args) != 2:
+                    raise FormulaSyntaxError(
+                        "iferror(...) requires exactly two arguments: iferror(expr, fallback)."
+                    )
             continue
         raise FormulaSyntaxError(f"Disallowed syntax element: {type(node).__name__}")
 
     return tree
 
 
-def inspect_formula(expression: str) -> tuple[list[str], list[ParsedRef]]:
-    """Return sorted unique input variable names and cross-item ref() dependencies."""
+def inspect_formula_details(expression: str) -> tuple[list[str], list[ParsedRef], list[str]]:
+    """Return sorted unique input variable names, cross-item ref() dependencies, and outline param() keys."""
     tree = _parse_and_validate_ast(expression)
     variables: set[str] = set()
     refs: dict[tuple[str, str], ParsedRef] = {}
+    params: set[str] = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id == "ref" and len(node.args) == 1 and isinstance(node.args[0], ast.Constant):
                 parsed = parse_ref_target(str(node.args[0].value))
                 refs[(parsed.item_code, parsed.field)] = parsed
+            elif node.func.id == "param" and len(node.args) == 1 and isinstance(node.args[0], ast.Constant):
+                params.add(parse_param_target(str(node.args[0].value)))
             continue
         if isinstance(node, ast.Name):
-            if node.id in SAFE_FUNCTIONS or node.id in SAFE_CONSTANTS or node.id == "ref":
+            if node.id in SAFE_FUNCTIONS or node.id in SAFE_CONSTANTS or node.id in _SPECIAL_CALLS:
                 continue
             variables.add(node.id)
 
-    return sorted(variables), list(refs.values())
+    return sorted(variables), list(refs.values()), sorted(params)
+
+
+def inspect_formula(expression: str) -> tuple[list[str], list[ParsedRef]]:
+    """Return sorted unique input variable names and cross-item ref() dependencies."""
+    variables, refs, _ = inspect_formula_details(expression)
+    return variables, refs
 
 
 def extract_variables(expression: str) -> list[str]:
-    variables, _ = inspect_formula(expression)
+    variables, _, _ = inspect_formula_details(expression)
     return variables
 
 
 def extract_references(expression: str) -> list[ParsedRef]:
-    _, refs = inspect_formula(expression)
+    _, refs, _ = inspect_formula_details(expression)
     return refs
+
+
+def extract_parameters(expression: str) -> list[str]:
+    _, _, params = inspect_formula_details(expression)
+    return params
 
 
 def apply_rounding(value: float, rounding_mode: str = "round_2") -> float:
@@ -243,6 +357,14 @@ def apply_rounding(value: float, rounding_mode: str = "round_2") -> float:
         return float(math.ceil(value))
     if mode == "floor":
         return float(math.floor(value))
+    if mode == "roundup_0":
+        return _safe_roundup(value, 0)
+    if mode == "roundup_neg1":
+        return _safe_roundup(value, -1)
+    if mode == "roundup_neg2":
+        return _safe_roundup(value, -2)
+    if mode == "roundup_neg5":
+        return _safe_roundup(value, -5)
     return float(value)
 
 
@@ -250,9 +372,10 @@ def _eval_ast_node(
     node: ast.AST,
     variables: dict[str, float],
     ref_resolver: Callable[[ParsedRef], float] | None,
+    params: dict[str, float] | None = None,
 ) -> Any:
     if isinstance(node, ast.Expression):
-        return _eval_ast_node(node.body, variables, ref_resolver)
+        return _eval_ast_node(node.body, variables, ref_resolver, params)
 
     if isinstance(node, ast.Constant):
         if isinstance(node.value, str):
@@ -273,15 +396,15 @@ def _eval_ast_node(
         op_fn = _UNARY_OPS.get(type(node.op))
         if op_fn is None:
             raise FormulaSyntaxError(f"Unsupported unary operator: {type(node.op).__name__}")
-        operand = _eval_ast_node(node.operand, variables, ref_resolver)
+        operand = _eval_ast_node(node.operand, variables, ref_resolver, params)
         return op_fn(operand)
 
     if isinstance(node, ast.BinOp):
         op_fn = _BIN_OPS.get(type(node.op))
         if op_fn is None:
             raise FormulaSyntaxError(f"Unsupported binary operator: {type(node.op).__name__}")
-        left = float(_eval_ast_node(node.left, variables, ref_resolver))
-        right = float(_eval_ast_node(node.right, variables, ref_resolver))
+        left = float(_eval_ast_node(node.left, variables, ref_resolver, params))
+        right = float(_eval_ast_node(node.right, variables, ref_resolver, params))
         if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0.0:
             raise FormulaEvaluationError("Division by zero in formula.")
         if isinstance(node.op, ast.Pow):
@@ -296,12 +419,12 @@ def _eval_ast_node(
         return res
 
     if isinstance(node, ast.Compare):
-        left = _eval_ast_node(node.left, variables, ref_resolver)
+        left = _eval_ast_node(node.left, variables, ref_resolver, params)
         for op, comparator in zip(node.ops, node.comparators):
             cmp_fn = _CMP_OPS.get(type(op))
             if cmp_fn is None:
                 raise FormulaSyntaxError(f"Unsupported comparison operator: {type(op).__name__}")
-            right = _eval_ast_node(comparator, variables, ref_resolver)
+            right = _eval_ast_node(comparator, variables, ref_resolver, params)
             if not cmp_fn(left, right):
                 return False
             left = right
@@ -310,23 +433,34 @@ def _eval_ast_node(
     if isinstance(node, ast.BoolOp):
         if isinstance(node.op, ast.And):
             for val_node in node.values:
-                if not bool(_eval_ast_node(val_node, variables, ref_resolver)):
+                if not bool(_eval_ast_node(val_node, variables, ref_resolver, params)):
                     return False
             return True
         if isinstance(node.op, ast.Or):
             for val_node in node.values:
-                if bool(_eval_ast_node(val_node, variables, ref_resolver)):
+                if bool(_eval_ast_node(val_node, variables, ref_resolver, params)):
                     return True
             return False
         raise FormulaSyntaxError(f"Unsupported boolean operator: {type(node.op).__name__}")
 
     if isinstance(node, ast.IfExp):
-        cond = bool(_eval_ast_node(node.test, variables, ref_resolver))
+        cond = bool(_eval_ast_node(node.test, variables, ref_resolver, params))
         branch = node.body if cond else node.orelse
-        return float(_eval_ast_node(branch, variables, ref_resolver))
+        return float(_eval_ast_node(branch, variables, ref_resolver, params))
 
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         fname = node.func.id
+        if fname == "iferror":
+            try:
+                primary = float(_eval_ast_node(node.args[0], variables, ref_resolver, params))
+                if not math.isfinite(primary):
+                    raise FormulaEvaluationError("Non-finite primary value.")
+                return primary
+            except FormulaEvaluationError:
+                fallback = float(_eval_ast_node(node.args[1], variables, ref_resolver, params))
+                if not math.isfinite(fallback):
+                    raise FormulaEvaluationError("iferror() fallback produced non-finite value.")
+                return fallback
         if fname == "ref":
             parsed = parse_ref_target(str(node.args[0].value))  # type: ignore[attr-defined]
             if ref_resolver is None:
@@ -339,10 +473,18 @@ def _eval_ast_node(
                     f'Referenced item "{parsed.item_code}.{parsed.field}" is not finite.'
                 )
             return val
+        if fname == "param":
+            key = parse_param_target(str(node.args[0].value))  # type: ignore[attr-defined]
+            if params is None or key not in params:
+                raise FormulaEvaluationError(f"Missing outline parameter '{key}'.")
+            val = float(params[key])
+            if not math.isfinite(val):
+                raise FormulaEvaluationError(f"Outline parameter '{key}' must be a finite number.")
+            return val
         fn = SAFE_FUNCTIONS.get(fname)
         if fn is None:
             raise FormulaSyntaxError(f"Function '{fname}' is not allowed.")
-        eval_args = [_eval_ast_node(arg, variables, ref_resolver) for arg in node.args]
+        eval_args = [_eval_ast_node(arg, variables, ref_resolver, params) for arg in node.args]
         try:
             res = float(fn(*eval_args))
         except (TypeError, ValueError, ZeroDivisionError) as exc:
@@ -358,8 +500,9 @@ def build_substituted_trace(
     expression: str,
     variables: dict[str, float],
     ref_resolver: Callable[[ParsedRef], float] | None = None,
+    params: dict[str, float] | None = None,
 ) -> str:
-    """Produce a readable expression string with variables & refs substituted by numeric values."""
+    """Produce a readable expression string with variables, params & refs substituted by numeric values."""
     tree = _parse_and_validate_ast(expression)
 
     def _fmt(val: float) -> str:
@@ -421,6 +564,11 @@ def build_substituted_trace(
                     return _fmt(float(ref_resolver(parsed)))
                 except FormulaEvaluationError:
                     return f'ref("{parsed.item_code}.{parsed.field}")'
+            if node.func.id == "param":
+                key = parse_param_target(str(node.args[0].value))  # type: ignore[attr-defined]
+                if params is not None and key in params:
+                    return _fmt(float(params[key]))
+                return f'param("{key}")'
             args_str = ", ".join(_render(a) for a in node.args)
             return f"{node.func.id}({args_str})"
         return "?"
@@ -437,6 +585,7 @@ def evaluate_expression(
     *,
     rounding_mode: str = "round_2",
     ref_resolver: Callable[[ParsedRef], float] | None = None,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Safely evaluate a formula expression and return raw value, rounded value, and trace."""
     tree = _parse_and_validate_ast(expression)
@@ -449,11 +598,24 @@ def evaluate_expression(
         except (TypeError, ValueError) as exc:
             raise FormulaEvaluationError(f"Variable '{k}' must be numeric, got {v!r}.") from exc
 
-    raw_val = float(_eval_ast_node(tree, clean_vars, ref_resolver))
+    clean_params: dict[str, float] | None = None
+    if params is not None:
+        clean_params = {}
+        for k, v in params.items():
+            if v is None or isinstance(v, bool):
+                continue
+            try:
+                clean_params[str(k)] = float(v)
+            except (TypeError, ValueError) as exc:
+                raise FormulaEvaluationError(f"Parameter '{k}' must be numeric, got {v!r}.") from exc
+
+    raw_val = float(_eval_ast_node(tree, clean_vars, ref_resolver, clean_params))
     if not math.isfinite(raw_val):
         raise FormulaEvaluationError("Formula evaluation produced non-finite result.")
     rounded_val = apply_rounding(raw_val, rounding_mode=rounding_mode)
-    trace_expr = build_substituted_trace(expression, clean_vars, ref_resolver=ref_resolver)
+    trace_expr = build_substituted_trace(
+        expression, clean_vars, ref_resolver=ref_resolver, params=clean_params
+    )
     return {
         "raw_value": raw_val,
         "value": rounded_val,
@@ -472,7 +634,7 @@ def validate_formula_definition(
         raise FormulaSyntaxError(
             f"Unsupported rounding_mode '{rounding_mode}'. Allowed: {sorted(ROUNDING_MODES)}"
         )
-    used_vars, refs = inspect_formula(expression)
+    used_vars, refs, params_used = inspect_formula_details(expression)
     declared_names: set[str] = set()
     for v in variables_schema or []:
         name = str(v.get("name") or "").strip()
@@ -480,7 +642,7 @@ def validate_formula_definition(
             raise FormulaSyntaxError(f"Invalid variable name '{name}' in variables_schema.")
         if name in declared_names:
             raise FormulaSyntaxError(f"Duplicate variable '{name}' in variables_schema.")
-        if name in SAFE_FUNCTIONS or name in SAFE_CONSTANTS or name == "ref":
+        if name in SAFE_FUNCTIONS or name in SAFE_CONSTANTS or name in _SPECIAL_CALLS:
             raise FormulaSyntaxError(f"Variable name '{name}' conflicts with reserved keyword/function.")
         declared_names.add(name)
 
@@ -504,7 +666,8 @@ def validate_formula_definition(
                 dummy_vars[name] = float(min_v) if (min_v is not None and float(min_v) > 0) else 1.0
         for name in used_vars:
             dummy_vars.setdefault(name, 1.0)
-        evaluate_expression(expression, dummy_vars, rounding_mode=rounding_mode)
+        dummy_params = {p: 1.0 for p in params_used}
+        evaluate_expression(expression, dummy_vars, rounding_mode=rounding_mode, params=dummy_params)
 
     return used_vars, refs
 
@@ -561,6 +724,7 @@ def translate_expression_to_excel(
     expression: str,
     var_to_cell: dict[str, str],
     ref_to_cell: dict[tuple[str, str], str] | None = None,
+    param_to_cell: dict[str, str] | None = None,
 ) -> str | None:
     """Best-effort AST-to-Excel formula translator for openpyxl export (returns '=...' or None)."""
     try:
@@ -569,6 +733,7 @@ def translate_expression_to_excel(
         return None
 
     refs_map = ref_to_cell or {}
+    params_map = param_to_cell or {}
 
     def _to_excel(node: ast.AST) -> str | None:
         if isinstance(node, ast.Expression):
@@ -589,6 +754,8 @@ def translate_expression_to_excel(
             if isinstance(node.op, ast.UAdd):
                 return inner
             if isinstance(node.op, ast.USub):
+                if isinstance(node.operand, ast.Constant) and isinstance(node.operand.value, (int, float)):
+                    return f"-{inner}"
                 return f"-({inner})"
             if isinstance(node.op, ast.Not):
                 return f"NOT({inner})"
@@ -648,6 +815,9 @@ def translate_expression_to_excel(
             if fname == "ref":
                 parsed = parse_ref_target(str(node.args[0].value))  # type: ignore[attr-defined]
                 return refs_map.get((parsed.item_code, parsed.field))
+            if fname == "param":
+                key = parse_param_target(str(node.args[0].value))  # type: ignore[attr-defined]
+                return params_map.get(key)
             args = [_to_excel(a) for a in node.args]
             if any(a is None for a in args):
                 return None
@@ -656,10 +826,22 @@ def translate_expression_to_excel(
                 if len(clean_args) == 1:
                     return f"ROUND({clean_args[0]},0)"
                 return f"ROUND({clean_args[0]},{clean_args[1]})"
+            if fname == "roundup":
+                if len(clean_args) == 1:
+                    return f"ROUNDUP({clean_args[0]},0)"
+                return f"ROUNDUP({clean_args[0]},{clean_args[1]})"
+            if fname == "rounddown":
+                if len(clean_args) == 1:
+                    return f"ROUNDDOWN({clean_args[0]},0)"
+                return f"ROUNDDOWN({clean_args[0]},{clean_args[1]})"
             if fname == "ceil" and len(clean_args) == 1:
                 return f"ROUNDUP({clean_args[0]},0)"
             if fname == "floor" and len(clean_args) == 1:
                 return f"ROUNDDOWN({clean_args[0]},0)"
+            if fname == "clamp" and len(clean_args) == 3:
+                return f"MIN(MAX({clean_args[0]},{clean_args[1]}),{clean_args[2]})"
+            if fname == "iferror" and len(clean_args) == 2:
+                return f"IFERROR({clean_args[0]},{clean_args[1]})"
             if fname == "if_else" and len(clean_args) == 3:
                 return f"IF({clean_args[0]},{clean_args[1]},{clean_args[2]})"
             excel_fn_map = {

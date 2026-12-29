@@ -524,7 +524,34 @@ export interface PilotSummaryResponse {
 }
 
 export type FormulaCalcType = "quantity" | "cost";
-export type FormulaRoundingMode = "none" | "round_0" | "round_2" | "round_3" | "ceil" | "floor";
+export type FormulaRoundingMode =
+  | "none"
+  | "round_0"
+  | "round_2"
+  | "round_3"
+  | "ceil"
+  | "floor"
+  | "roundup_0"
+  | "roundup_neg1"
+  | "roundup_neg2"
+  | "roundup_neg5";
+
+export type BOQWorkPackageType =
+  | "Substructure"
+  | "Superstructure"
+  | "Façade"
+  | "Finishing"
+  | "MEP"
+  | "Prelim: Temp. Works"
+  | "Prelim: Worker's Facility"
+  | "Prelim: Site Expenses";
+
+export type BOQCurrencyType = "USD" | "IDR" | "JPY" | "SGD";
+
+export interface FormulaVariableOption {
+  label: string;
+  value: number;
+}
 
 export interface FormulaVariableSchema {
   name: string;
@@ -534,6 +561,36 @@ export interface FormulaVariableSchema {
   min?: number | null;
   max?: number | null;
   required?: boolean;
+  options?: FormulaVariableOption[] | null;
+}
+
+export interface BOQOutlineParams {
+  reporting_currency: "USD" | "IDR";
+  gfa_sqm: number;
+  site_area_sqm: number;
+  footprint_sqm: number;
+  floors: number;
+  duration_months: number;
+  precon_months: number;
+  excavation_start_month: number;
+  excavation_end_month: number;
+  substructure_start_month: number;
+  substructure_end_month: number;
+  superstructure_start_month: number;
+  superstructure_end_month: number;
+  mep_start_month: number;
+  mep_end_month: number;
+  finishing_start_month: number;
+  finishing_end_month: number;
+  workers_avg: number;
+  workers_peak: number;
+  facility_capacity_workers: number;
+  target_prelim_pct: number;
+  project_value_idr: number;
+  budget_factor: number;
+  fx_usd_idr: number;
+  fx_jpy_idr: number;
+  fx_sgd_idr: number;
 }
 
 export interface FormulaTemplate {
@@ -546,6 +603,7 @@ export interface FormulaTemplate {
   expression: string;
   variables_schema: FormulaVariableSchema[];
   referenced_items: string[];
+  parameters_used: string[];
   output_unit: string;
   rounding_mode: FormulaRoundingMode;
   version: number;
@@ -574,13 +632,15 @@ export interface FormulaPreviewResponse {
   substituted_expression: string;
   variables_used: string[];
   referenced_items: string[];
+  parameters_used: string[];
   error: string | null;
 }
 
 export interface BOQItemInput {
   item_code: string;
   wbs_code: string;
-  work_package: WorkPackageTaskType;
+  work_package: BOQWorkPackageType;
+  section_code?: string;
   description: string;
   formula_code: string | null;
   expression_override: string | null;
@@ -588,7 +648,12 @@ export interface BOQItemInput {
   manual_quantity: number | null;
   unit: string | null;
   rounding_mode: FormulaRoundingMode | null;
+  currency?: BOQCurrencyType;
+  unit_rate_native?: number | null;
   unit_rate_usd: number;
+  opt_quantity?: number | null;
+  schedule_start_month?: number | null;
+  schedule_end_month?: number | null;
   notes: string;
 }
 
@@ -597,7 +662,8 @@ export interface BOQItemRow {
   sort_order: number;
   item_code: string;
   wbs_code: string;
-  work_package: WorkPackageTaskType | string;
+  work_package: BOQWorkPackageType | string;
+  section_code: string;
   description: string;
   formula_template_id: number | null;
   formula_code: string | null;
@@ -606,9 +672,18 @@ export interface BOQItemRow {
   inputs: Record<string, number>;
   computed_quantity: number;
   unit: string;
+  currency: BOQCurrencyType;
+  unit_rate_native: number | null;
   unit_rate_usd: number | null;
   total_cost_usd: number | null;
+  total_cost_idr: number | null;
+  opt_quantity: number | null;
+  total_cost_opt_usd: number | null;
+  total_cost_opt_idr: number | null;
+  schedule_start_month: number | null;
+  schedule_end_month: number | null;
   depends_on_codes: string[];
+  parameters_used: string[];
   eval_status: "OK" | "ERROR" | "MANUAL";
   eval_error: string | null;
   eval_trace: Record<string, unknown>;
@@ -619,6 +694,9 @@ export interface BOQWorkPackageSummary {
   work_package: string;
   item_count: number;
   total_cost_usd: number | null;
+  total_cost_idr: number | null;
+  optimized_cost_usd: number | null;
+  optimized_cost_idr: number | null;
   cost_share_pct: number | null;
   parametric_cost_usd: number | null;
   variance_pct: number | null;
@@ -630,11 +708,74 @@ export interface BOQSummaryResponse {
   cost_restricted: boolean;
   item_count: number;
   error_count: number;
+  outline_params: BOQOutlineParams;
   total_boq_cost_usd: number | null;
+  total_boq_cost_idr: number | null;
+  total_optimized_cost_usd: number | null;
+  total_optimized_cost_idr: number | null;
+  prelim_cost_usd: number | null;
+  prelim_cost_idr: number | null;
+  target_prelim_usd: number | null;
+  target_prelim_idr: number | null;
+  cost_down_target_usd: number | null;
+  cost_down_target_idr: number | null;
   parametric_cost_usd: number | null;
   variance_usd: number | null;
   variance_pct: number | null;
   work_package_breakdown: BOQWorkPackageSummary[];
   items: BOQItemRow[];
+}
+
+export interface PrivateRateTierRule {
+  max_value: number;
+  rate: number;
+  label: string;
+}
+
+export interface PrivateRateItem {
+  id: number;
+  rate_code: string;
+  section_code: string;
+  category: string;
+  name: string;
+  unit: string;
+  currency: BOQCurrencyType;
+  unit_rate_native: number;
+  tier_rules: PrivateRateTierRule[];
+  source_tag: string;
+  notes: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PrivateRateCreatePayload {
+  rate_code: string;
+  section_code: string;
+  category: string;
+  name: string;
+  unit: string;
+  currency: BOQCurrencyType;
+  unit_rate_native: number;
+  tier_rules: PrivateRateTierRule[];
+  source_tag?: string;
+  notes: string;
+}
+
+export interface PrivateRateImportResponse {
+  filename: string;
+  source_tag: string;
+  created: number;
+  updated: number;
+  total: number;
+  items: PrivateRateItem[];
+}
+
+export interface PrivateRateTierResolveResponse {
+  rate_code: string;
+  lookup_value: number;
+  resolved_rate: number;
+  currency: BOQCurrencyType;
+  matched_tier_label: string;
 }
 

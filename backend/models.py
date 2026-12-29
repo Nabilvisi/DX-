@@ -52,6 +52,7 @@ class ProjectRun(Base):
     schedule_source: Mapped[str] = mapped_column(String(32), default="benchmark_template")
     task_version: Mapped[int] = mapped_column(Integer, default=0)
     boq_version: Mapped[int] = mapped_column(Integer, default=0)
+    boq_params_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
 
     ai_generation_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     human_review_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -270,6 +271,7 @@ class BOQItem(Base):
     item_code: Mapped[str] = mapped_column(String(40), nullable=False)
     wbs_code: Mapped[str] = mapped_column(String(40), default="1", nullable=False)
     work_package: Mapped[str] = mapped_column(String(32), default="Superstructure", nullable=False)
+    section_code: Mapped[str] = mapped_column(String(24), default="", nullable=False)
     description: Mapped[str] = mapped_column(String(240), nullable=False)
     formula_template_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("formula_templates.id", ondelete="SET NULL"), nullable=True
@@ -280,8 +282,16 @@ class BOQItem(Base):
     inputs_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     computed_quantity: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     unit: Mapped[str] = mapped_column(String(24), default="unit", nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
+    unit_rate_native: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     unit_rate_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    total_cost_idr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    opt_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total_cost_opt_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    total_cost_opt_idr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    schedule_start_month: Mapped[float | None] = mapped_column(Float, nullable=True)
+    schedule_end_month: Mapped[float | None] = mapped_column(Float, nullable=True)
     depends_on_codes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     eval_status: Mapped[str] = mapped_column(String(24), default="OK", nullable=False)  # OK | ERROR | MANUAL
     eval_error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -293,4 +303,24 @@ class BOQItem(Base):
 
     project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="boq_items")
     formula_template: Mapped["FormulaTemplate | None"] = relationship("FormulaTemplate", back_populates="boq_items")
+
+
+class PrivateRateItem(Base):
+    __tablename__ = "private_rate_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    rate_code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    section_code: Mapped[str] = mapped_column(String(24), default="", nullable=False)
+    category: Mapped[str] = mapped_column(String(40), default="Prelim: Temp. Works", nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    unit: Mapped[str] = mapped_column(String(24), default="unit", nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="IDR", nullable=False)
+    unit_rate_native: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    tier_rules_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    source_tag: Mapped[str] = mapped_column(String(80), default="manual", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_by_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 

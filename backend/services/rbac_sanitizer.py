@@ -595,13 +595,28 @@ def sanitize_boq_payload(
     cleaned = deepcopy(payload)
     cleaned["cost_restricted"] = True
     cleaned["total_boq_cost_usd"] = None
+    cleaned["total_boq_cost_idr"] = None
+    cleaned["total_optimized_cost_usd"] = None
+    cleaned["total_optimized_cost_idr"] = None
+    cleaned["prelim_cost_usd"] = None
+    cleaned["prelim_cost_idr"] = None
+    cleaned["target_prelim_usd"] = None
+    cleaned["target_prelim_idr"] = None
+    cleaned["cost_down_target_usd"] = None
+    cleaned["cost_down_target_idr"] = None
     cleaned["parametric_cost_usd"] = None
     cleaned["variance_usd"] = None
     cleaned["variance_pct"] = None
 
+    if isinstance(cleaned.get("outline_params"), dict):
+        cleaned["outline_params"]["project_value_idr"] = 0.0
+
     for wp in cleaned.get("work_package_breakdown") or []:
         if isinstance(wp, dict):
             wp["total_cost_usd"] = None
+            wp["total_cost_idr"] = None
+            wp["optimized_cost_usd"] = None
+            wp["optimized_cost_idr"] = None
             wp["cost_share_pct"] = None
             wp["parametric_cost_usd"] = None
             wp["variance_pct"] = None
@@ -609,8 +624,12 @@ def sanitize_boq_payload(
     for item in cleaned.get("items") or []:
         if not isinstance(item, dict):
             continue
+        item["unit_rate_native"] = None
         item["unit_rate_usd"] = None
         item["total_cost_usd"] = None
+        item["total_cost_idr"] = None
+        item["total_cost_opt_usd"] = None
+        item["total_cost_opt_idr"] = None
         if isinstance(item.get("description"), str):
             item["description"] = redact_commercial_text(item["description"])
         if isinstance(item.get("notes"), str):

@@ -75,7 +75,9 @@ from backend.services.boq_engine import (
     build_boq_summary,
     evaluate_boq_batch,
     export_boq_excel,
+    resolve_project_outline_params,
     seed_default_formulas,
+    sync_project_boq_from_tasks,
 )
 from backend.services.estimation_engine import (
     evaluate_estimation_snapshot,
@@ -1367,6 +1369,11 @@ def update_project_tasks(
             "reset_review_to_draft": was_approved,
         },
     )
+    try:
+        seed_default_formulas(db)
+        sync_project_boq_from_tasks(db, proj, normalized_rows, updated_by_id=pm_user.id)
+    except (FormulaEvaluationError, FormulaSyntaxError):
+        pass
     db.commit()
     db.refresh(proj)
     return build_dashboard_response(proj, pm_user, requested_mode=mode, as_of_month=as_of_month)
@@ -1884,8 +1891,14 @@ def get_project_boq(
     ensure_project_access(db, proj, current_user)
 
     active_mode, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    outline_params = resolve_project_outline_params(proj)
     item_dicts = _load_latest_boq_dicts(db, proj)
-    summary = build_boq_summary(proj, item_dicts, cost_restricted=cost_restricted)
+    summary = build_boq_summary(
+        proj,
+        item_dicts,
+        cost_restricted=cost_restricted,
+        outline_params=outline_params,
+    )
     sanitized = sanitize_boq_payload(summary, role=current_user.role, active_mode=active_mode)
     return BOQSummaryResponse(**sanitized)
 
@@ -1905,12 +1918,18 @@ def evaluate_project_boq_preview(
     seed_default_formulas(db)
 
     active_mode, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    outline_params = resolve_project_outline_params(proj, payload.outline_params)
     try:
-        evaluated_items = evaluate_boq_batch(db, payload.items)
+        evaluated_items = evaluate_boq_batch(db, payload.items, outline_params=outline_params)
     except (FormulaEvaluationError, FormulaSyntaxError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    summary = build_boq_summary(proj, evaluated_items, cost_restricted=cost_restricted)
+    summary = build_boq_summary(
+        proj,
+        evaluated_items,
+        cost_restricted=cost_restricted,
+        outline_params=outline_params,
+    )
     sanitized = sanitize_boq_payload(summary, role=current_user.role, active_mode=active_mode)
     return BOQSummaryResponse(**sanitized)
 
@@ -1939,17 +1958,19 @@ def update_project_boq(
             ),
         )
 
+    outline_params = resolve_project_outline_params(proj, payload.outline_params)
     try:
-        evaluated_items = evaluate_boq_batch(db, payload.items)
+        evaluated_items = evaluate_boq_batch(db, payload.items, outline_params=outline_params)
     except (FormulaEvaluationError, FormulaSyntaxError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     next_version = current_version + 1
+    outline_json = json.dumps(outline_params)
     if payload.expected_boq_version is not None:
         res = db.execute(
             update(ProjectRun)
             .where(ProjectRun.id == proj.id, ProjectRun.boq_version == current_version)
-            .values(boq_version=next_version)
+            .values(boq_version=next_version, boq_params_json=outline_json)
         )
         if res.rowcount != 1:
             db.rollback()
@@ -1962,6 +1983,7 @@ def update_project_boq(
             )
     else:
         proj.boq_version = next_version
+        proj.boq_params_json = outline_json
 
     db.query(BOQItem).filter(BOQItem.project_id == proj.id).delete(synchronize_session=False)
     db.flush()
@@ -1975,6 +1997,7 @@ def update_project_boq(
                 item_code=row["item_code"],
                 wbs_code=row["wbs_code"],
                 work_package=row["work_package"],
+                section_code=row["section_code"],
                 description=row["description"],
                 formula_template_id=row["formula_template_id"],
                 formula_code=row["formula_code"],
@@ -1983,8 +2006,16 @@ def update_project_boq(
                 inputs_json=json.dumps(row["inputs"]),
                 computed_quantity=row["computed_quantity"],
                 unit=row["unit"],
+                currency=row["currency"],
+                unit_rate_native=row["unit_rate_native"],
                 unit_rate_usd=row["unit_rate_usd"],
                 total_cost_usd=row["total_cost_usd"],
+                total_cost_idr=row["total_cost_idr"],
+                opt_quantity=row["opt_quantity"],
+                total_cost_opt_usd=row["total_cost_opt_usd"],
+                total_cost_opt_idr=row["total_cost_opt_idr"],
+                schedule_start_month=row["schedule_start_month"],
+                schedule_end_month=row["schedule_end_month"],
                 depends_on_codes_json=json.dumps(row["depends_on_codes"]),
                 eval_status=row["eval_status"],
                 eval_error=row["eval_error"],
@@ -2010,7 +2041,12 @@ def update_project_boq(
 
     active_mode, cost_restricted = _resolve_boq_mode(proj, pm_user, mode)
     persisted = _load_latest_boq_dicts(db, proj)
-    summary = build_boq_summary(proj, persisted, cost_restricted=cost_restricted)
+    summary = build_boq_summary(
+        proj,
+        persisted,
+        cost_restricted=cost_restricted,
+        outline_params=resolve_project_outline_params(proj),
+    )
     sanitized = sanitize_boq_payload(summary, role=pm_user.role, active_mode=active_mode)
     return BOQSummaryResponse(**sanitized)
 
@@ -2029,7 +2065,13 @@ def export_project_boq_excel(
 
     active_mode, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
     item_dicts = _load_latest_boq_dicts(db, proj)
-    summary = build_boq_summary(proj, item_dicts, cost_restricted=cost_restricted)
+    outline_params = resolve_project_outline_params(proj)
+    summary = build_boq_summary(
+        proj,
+        item_dicts,
+        cost_restricted=cost_restricted,
+        outline_params=outline_params,
+    )
     sanitized = sanitize_boq_payload(summary, role=current_user.role, active_mode=active_mode)
     xlsx_bytes = export_boq_excel(proj.title, sanitized)
 
@@ -2058,5 +2100,59 @@ def export_project_boq_excel(
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+@router.post("/{project_id}/boq/sync-schedule", response_model=BOQSummaryResponse)
+def sync_project_boq_schedule(
+    project_id: str,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> BOQSummaryResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
+    seed_default_formulas(db)
+
+    tasks = _load_latest_task_dicts(db, proj)
+    if not tasks:
+        try:
+            tasks = json.loads(proj.parsed_tasks_json or "[]")
+        except ValueError:
+            tasks = []
+
+    try:
+        new_outline, recalculated_count = sync_project_boq_from_tasks(
+            db, proj, tasks, updated_by_id=pm_user.id
+        )
+    except (FormulaEvaluationError, FormulaSyntaxError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _record_audit(
+        db,
+        proj.id,
+        pm_user,
+        "BOQ_SCHEDULE_SYNCED",
+        {
+            "task_count": len(tasks),
+            "recalculated_items": recalculated_count,
+            "duration_months": new_outline.get("duration_months"),
+            "boq_version": int(proj.boq_version or 0),
+        },
+    )
+    db.commit()
+    db.refresh(proj)
+
+    active_mode, cost_restricted = _resolve_boq_mode(proj, pm_user, mode)
+    persisted = _load_latest_boq_dicts(db, proj)
+    summary = build_boq_summary(
+        proj,
+        persisted,
+        cost_restricted=cost_restricted,
+        outline_params=resolve_project_outline_params(proj),
+    )
+    sanitized = sanitize_boq_payload(summary, role=pm_user.role, active_mode=active_mode)
+    return BOQSummaryResponse(**sanitized)
 
 

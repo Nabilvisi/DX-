@@ -345,3 +345,230 @@ def test_project_boq_save_cross_refs_optimistic_lock_rbac_and_excel_export(
     headers_cm = [ws_cm.cell(row=4, column=c).value for c in range(1, ws_cm.max_column + 1)]
     assert "Unit Rate (USD)" not in headers_cm
     assert "Total Cost (USD)" not in headers_cm
+
+
+def test_formula_evaluator_roundup_negative_iferror_clamp_and_param() -> None:
+    # Negative ndigits ROUNDUP / ROUNDDOWN matching Excel semantics
+    assert evaluate_expression("roundup(1234, -2)", {}, rounding_mode="none")["value"] == 1300.0
+    assert evaluate_expression("roundup(1234, -1)", {}, rounding_mode="none")["value"] == 1240.0
+    assert evaluate_expression("roundup(123456, -5)", {}, rounding_mode="none")["value"] == 200000.0
+    assert evaluate_expression("rounddown(1299, -2)", {}, rounding_mode="none")["value"] == 1200.0
+    assert evaluate_expression("roundup(-1234, -2)", {}, rounding_mode="none")["value"] == -1300.0
+    assert evaluate_expression("rounddown(-1299, -2)", {}, rounding_mode="none")["value"] == -1200.0
+
+    # Rounding mode shortcuts
+    assert evaluate_expression("75001", {}, rounding_mode="roundup_neg5")["value"] == 100000.0
+    assert evaluate_expression("1210", {}, rounding_mode="roundup_neg2")["value"] == 1300.0
+
+    # Short-circuit iferror catches division by zero safely
+    assert evaluate_expression("iferror(100 / denom, 0)", {"denom": 0}, rounding_mode="none")["value"] == 0.0
+    assert evaluate_expression("iferror(100 / denom, 0)", {"denom": 4}, rounding_mode="none")["value"] == 25.0
+
+    # clamp() bounds check
+    assert evaluate_expression("clamp(val, 10, 50)", {"val": 5}, rounding_mode="none")["value"] == 10.0
+    assert evaluate_expression("clamp(val, 10, 50)", {"val": 80}, rounding_mode="none")["value"] == 50.0
+    assert evaluate_expression("clamp(val, 10, 50)", {"val": 25}, rounding_mode="none")["value"] == 25.0
+
+    # param("key") evaluation & validation
+    p_res = evaluate_expression(
+        'roundup(param("gfa_sqm") * factor, -2)',
+        {"factor": 0.25},
+        rounding_mode="none",
+        params={"gfa_sqm": 10050.0},
+    )
+    assert p_res["value"] == 2600.0
+
+    with pytest.raises(FormulaSyntaxError, match="Unknown outline parameter"):
+        evaluate_expression('param("not_a_real_param")', {})
+
+    # Excel formula translation for new functions + param()
+    ex_fml = translate_expression_to_excel(
+        'iferror(roundup(param("gfa_sqm") * factor, -2), 0)',
+        {"factor": "H5"},
+        param_to_cell={"gfa_sqm": "'01_OUTLINE'!$C$5"},
+    )
+    assert ex_fml == "=IFERROR(ROUNDUP(('01_OUTLINE'!$C$5*H5),-2),0)"
+
+    ex_clamp = translate_expression_to_excel("clamp(x, 0, 100)", {"x": "G5"})
+    assert ex_clamp == "=MIN(MAX(G5,0),100)"
+
+
+def test_preliminaries_multicurrency_optimized_scenario_rbac_and_multisheet_excel(
+    client: TestClient,
+    pm_headers: dict[str, str],
+    cm_headers: dict[str, str],
+) -> None:
+    project_id = _create_ready_sample_project(client, pm_headers, title="Prelim TE Test Tower")
+
+    # Verify Preliminaries templates are seeded
+    tpl_resp = client.get("/api/formulas", headers=pm_headers)
+    assert tpl_resp.status_code == 200
+    tpl_codes = {t["code"] for t in tpl_resp.json()}
+    assert {
+        "PRELIM_CONCRETE_INDEX",
+        "PRELIM_REBAR_INDEX",
+        "PRELIM_CONTAINER_BUY_RENT",
+        "PRELIM_SCAFFOLD_AREA_MTH",
+        "PRELIM_POWER_KWH",
+        "PRELIM_PLUMBING_ACCESSORIES",
+        "PRELIM_WORKERS_FACILITY_SQM",
+        "PRELIM_STAFF_MANMONTH",
+    }.issubset(tpl_codes)
+
+    outline_params = {
+        "reporting_currency": "IDR",
+        "gfa_sqm": 10000.0,
+        "site_area_sqm": 4000.0,
+        "footprint_sqm": 2500.0,
+        "floors": 10,
+        "duration_months": 12.0,
+        "precon_months": 2.0,
+        "excavation_start_month": 1.0,
+        "excavation_end_month": 2.0,
+        "substructure_start_month": 2.0,
+        "substructure_end_month": 4.0,
+        "superstructure_start_month": 4.0,
+        "superstructure_end_month": 9.0,  # 6 months inclusive
+        "mep_start_month": 6.0,
+        "mep_end_month": 11.0,
+        "finishing_start_month": 7.0,
+        "finishing_end_month": 12.0,
+        "workers_avg": 100.0,
+        "workers_peak": 250.0,
+        "facility_capacity_workers": 200.0,
+        "target_prelim_pct": 10.0,
+        "project_value_idr": 100_000_000_000.0,
+        "budget_factor": 1.0,
+        "fx_usd_idr": 16000.0,
+        "fx_jpy_idr": 100.0,
+        "fx_sgd_idr": 12000.0,
+    }
+
+    # Synthetic placeholder rates only!
+    payload = {
+        "expected_boq_version": 0,
+        "outline_params": outline_params,
+        "items": [
+            {
+                "item_code": "A6-SCAF",
+                "wbs_code": "A.6",
+                "work_package": "Prelim: Temp. Works",
+                "section_code": "A-6",
+                "description": "Exterior Scaffolding",
+                "formula_code": "PRELIM_SCAFFOLD_AREA_MTH",
+                "inputs": {"perimeter_m": 100, "height_m": 30, "elevation_coverage": 1.0},
+                "currency": "IDR",
+                "unit_rate_native": 10000,
+                "schedule_start_month": 4,
+                "schedule_end_month": 9,
+            },
+            {
+                "item_code": "A4-CONT",
+                "wbs_code": "A.4",
+                "work_package": "Prelim: Temp. Works",
+                "section_code": "A-4",
+                "description": "Site Container (Rent Mode)",
+                "formula_code": "PRELIM_CONTAINER_BUY_RENT",
+                "inputs": {"proc_mode": 1, "unit_count": 2, "active_months": 12, "buyback_ratio": 0.5},
+                "currency": "USD",
+                "unit_rate_native": 1000,
+                "schedule_start_month": 1,
+                "schedule_end_month": 12,
+            },
+            {
+                "item_code": "B1-STF",
+                "wbs_code": "B.1",
+                "work_package": "Prelim: Site Expenses",
+                "section_code": "B-1",
+                "description": "Site Staff (Primary vs Optimized)",
+                "formula_code": "PRELIM_STAFF_MANMONTH",
+                "inputs": {"headcount": 5, "active_months": 12, "precon_lead_months": 2, "effective_rate": 1.0},
+                "currency": "JPY",
+                "unit_rate_native": 100000,
+                "opt_quantity": 50.0,
+                "schedule_start_month": 1,
+                "schedule_end_month": 12,
+            },
+        ],
+    }
+
+    save_resp = client.put(f"/api/projects/{project_id}/boq", headers=pm_headers, json=payload)
+    assert save_resp.status_code == 200, save_resp.text
+    saved = save_resp.json()
+    by_code = {i["item_code"]: i for i in saved["items"]}
+
+    # A6-SCAF = 100 * 30 * 1.0 * 6 (superstructure_months) = 18,000 m2.month -> Rp 180,000,000
+    assert by_code["A6-SCAF"]["computed_quantity"] == 18000.0
+    assert by_code["A6-SCAF"]["total_cost_idr"] == 180_000_000.0
+
+    # A4-CONT = 2 * 12 = 24 unit.month * $1,000 = $24,000 -> Rp 384,000,000
+    assert by_code["A4-CONT"]["computed_quantity"] == 24.0
+    assert by_code["A4-CONT"]["total_cost_usd"] == 24000.0
+    assert by_code["A4-CONT"]["total_cost_idr"] == 384_000_000.0
+
+    # B1-STF = 5 * (12+2) * 1.0 = 70 mm * JPY 100,000 * 100 = Rp 700,000,000
+    # Optimized = 50 mm -> Rp 500,000,000
+    assert by_code["B1-STF"]["computed_quantity"] == 70.0
+    assert by_code["B1-STF"]["total_cost_idr"] == 700_000_000.0
+    assert by_code["B1-STF"]["total_cost_opt_idr"] == 500_000_000.0
+
+    assert saved["prelim_cost_idr"] == 1_264_000_000.0
+    assert saved["total_optimized_cost_idr"] == 1_064_000_000.0
+    assert saved["target_prelim_idr"] == 10_000_000_000.0
+    assert saved["cost_down_target_idr"] == 8_736_000_000.0
+
+    # RBAC: CM sees quantities and schedule, NO commercial rates/totals/target prelim
+    cm_resp = client.get(f"/api/projects/{project_id}/boq", headers=cm_headers)
+    assert cm_resp.status_code == 200
+    cm_data = cm_resp.json()
+    assert cm_data["cost_restricted"] is True
+    assert cm_data["total_boq_cost_idr"] is None
+    assert cm_data["total_optimized_cost_idr"] is None
+    assert cm_data["prelim_cost_idr"] is None
+    assert cm_data["target_prelim_idr"] is None
+    assert cm_data["outline_params"]["project_value_idr"] == 0.0
+    cm_by_code = {i["item_code"]: i for i in cm_data["items"]}
+    assert cm_by_code["A6-SCAF"]["computed_quantity"] == 18000.0
+    assert cm_by_code["A6-SCAF"]["unit_rate_native"] is None
+    assert cm_by_code["A6-SCAF"]["total_cost_idr"] is None
+    assert cm_by_code["B1-STF"]["total_cost_opt_idr"] is None
+
+    # Multi-sheet live-formula Excel export check (PM)
+    xlsx_resp = client.get(f"/api/projects/{project_id}/boq/export/excel", headers=pm_headers)
+    assert xlsx_resp.status_code == 200
+    wb = load_workbook(io.BytesIO(xlsx_resp.content), data_only=False)
+    for required_sheet in (
+        "01_OUTLINE",
+        "02_SUMMARY",
+        "BOQ Calculation",
+        "Work Package Summary",
+        "Monthly Schedule Matrix",
+    ):
+        assert required_sheet in wb.sheetnames
+
+    # Ensure zero #REF! anywhere in exported workbook and verify live Excel formulas exist
+    all_formulas = []
+    for sname in wb.sheetnames:
+        ws = wb[sname]
+        for row in ws.iter_rows(values_only=True):
+            for val in row:
+                if isinstance(val, str):
+                    assert "#REF!" not in val, f"Found #REF! in {sname}: {val}"
+                    if val.startswith("="):
+                        all_formulas.append(val)
+
+    assert any("SUMIF(" in f for f in all_formulas)
+    assert any("VLOOKUP(" in f for f in all_formulas)
+    assert any("ROUNDUP(" in f for f in all_formulas)
+    assert any("IF(AND(" in f for f in all_formulas)
+    assert any("'01_OUTLINE'!" in f for f in all_formulas)
+
+    # Multi-sheet Excel export check (CM) omits commercial columns & rows
+    cm_xlsx = client.get(f"/api/projects/{project_id}/boq/export/excel", headers=cm_headers)
+    assert cm_xlsx.status_code == 200
+    wb_cm = load_workbook(io.BytesIO(cm_xlsx.content), data_only=False)
+    ws_cm_calc = wb_cm["BOQ Calculation"]
+    cm_hdrs = [ws_cm_calc.cell(row=4, column=c).value for c in range(1, ws_cm_calc.max_column + 1)]
+    assert "Native Unit Rate" not in cm_hdrs
+    assert "Total Cost (IDR)" not in cm_hdrs
+    assert "Optimized Total (USD)" not in cm_hdrs

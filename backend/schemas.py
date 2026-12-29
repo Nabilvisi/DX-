@@ -397,7 +397,34 @@ class ProjectDashboardResponse(BaseModel):
 
 
 FormulaCalcType = Literal["quantity", "cost"]
-FormulaRoundingMode = Literal["none", "round_0", "round_2", "round_3", "ceil", "floor"]
+FormulaRoundingMode = Literal[
+    "none",
+    "round_0",
+    "round_2",
+    "round_3",
+    "ceil",
+    "floor",
+    "roundup_0",
+    "roundup_neg1",
+    "roundup_neg2",
+    "roundup_neg5",
+]
+BOQWorkPackageType = Literal[
+    "Substructure",
+    "Superstructure",
+    "Façade",
+    "Finishing",
+    "MEP",
+    "Prelim: Temp. Works",
+    "Prelim: Worker's Facility",
+    "Prelim: Site Expenses",
+]
+BOQCurrencyType = Literal["USD", "IDR", "JPY", "SGD"]
+
+
+class FormulaVariableOption(BaseModel):
+    label: str = Field(..., min_length=1, max_length=120)
+    value: float
 
 
 class FormulaVariableSchema(BaseModel):
@@ -408,6 +435,36 @@ class FormulaVariableSchema(BaseModel):
     min: float | None = None
     max: float | None = None
     required: bool = True
+    options: list[FormulaVariableOption] | None = None
+
+
+class BOQOutlineParams(BaseModel):
+    reporting_currency: Literal["USD", "IDR"] = "USD"
+    gfa_sqm: float = Field(default=25000.0, ge=0.0)
+    site_area_sqm: float = Field(default=8000.0, ge=0.0)
+    footprint_sqm: float = Field(default=5000.0, ge=0.0)
+    floors: int = Field(default=12, ge=1)
+    duration_months: float = Field(default=18.0, ge=1.0)
+    precon_months: float = Field(default=3.0, ge=0.0)
+    excavation_start_month: float = Field(default=1.0, ge=0.0)
+    excavation_end_month: float = Field(default=3.0, ge=0.0)
+    substructure_start_month: float = Field(default=2.5, ge=0.0)
+    substructure_end_month: float = Field(default=5.5, ge=0.0)
+    superstructure_start_month: float = Field(default=5.0, ge=0.0)
+    superstructure_end_month: float = Field(default=12.0, ge=0.0)
+    mep_start_month: float = Field(default=8.0, ge=0.0)
+    mep_end_month: float = Field(default=17.0, ge=0.0)
+    finishing_start_month: float = Field(default=9.0, ge=0.0)
+    finishing_end_month: float = Field(default=18.0, ge=0.0)
+    workers_avg: float = Field(default=150.0, ge=0.0)
+    workers_peak: float = Field(default=350.0, ge=0.0)
+    facility_capacity_workers: float = Field(default=250.0, ge=0.0)
+    target_prelim_pct: float = Field(default=12.0, ge=0.0, le=100.0)
+    project_value_idr: float = Field(default=0.0, ge=0.0)
+    budget_factor: float = Field(default=1.0, ge=0.1, le=3.0)
+    fx_usd_idr: float = Field(default=16000.0, gt=0.0)
+    fx_jpy_idr: float = Field(default=105.0, gt=0.0)
+    fx_sgd_idr: float = Field(default=11900.0, gt=0.0)
 
 
 class FormulaTemplateCreate(BaseModel):
@@ -444,6 +501,7 @@ class FormulaTemplateResponse(BaseModel):
     expression: str
     variables_schema: list[FormulaVariableSchema] = Field(default_factory=list)
     referenced_items: list[str] = Field(default_factory=list)
+    parameters_used: list[str] = Field(default_factory=list)
     output_unit: str
     rounding_mode: FormulaRoundingMode
     version: int
@@ -457,6 +515,7 @@ class FormulaPreviewRequest(BaseModel):
     inputs: dict[str, float] = Field(default_factory=dict)
     rounding_mode: FormulaRoundingMode = "round_2"
     ref_values: dict[str, float] = Field(default_factory=dict)
+    params: dict[str, float] = Field(default_factory=dict)
 
 
 class FormulaPreviewResponse(BaseModel):
@@ -467,13 +526,15 @@ class FormulaPreviewResponse(BaseModel):
     substituted_expression: str = ""
     variables_used: list[str] = Field(default_factory=list)
     referenced_items: list[str] = Field(default_factory=list)
+    parameters_used: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
 class BOQItemInput(BaseModel):
     item_code: str = Field(..., min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
     wbs_code: str = Field(default="1", min_length=1, max_length=40)
-    work_package: WorkPackageTaskType = "Superstructure"
+    work_package: BOQWorkPackageType = "Superstructure"
+    section_code: str = Field(default="", max_length=24)
     description: str = Field(..., min_length=1, max_length=240)
     formula_code: str | None = Field(default=None, max_length=64)
     expression_override: str | None = Field(default=None, max_length=1000)
@@ -481,7 +542,12 @@ class BOQItemInput(BaseModel):
     manual_quantity: float | None = Field(default=None, ge=0.0)
     unit: str | None = Field(default=None, max_length=24)
     rounding_mode: FormulaRoundingMode | None = None
+    currency: BOQCurrencyType = "USD"
+    unit_rate_native: float | None = Field(default=None, ge=0.0)
     unit_rate_usd: float = Field(default=0.0, ge=0.0)
+    opt_quantity: float | None = Field(default=None, ge=0.0)
+    schedule_start_month: float | None = Field(default=None, ge=-6.0)
+    schedule_end_month: float | None = Field(default=None, ge=-6.0)
     notes: str = Field(default="", max_length=1000)
 
 
@@ -491,6 +557,7 @@ class BOQItemResponse(BaseModel):
     item_code: str
     wbs_code: str
     work_package: str
+    section_code: str = ""
     description: str
     formula_template_id: int | None = None
     formula_code: str | None = None
@@ -499,9 +566,18 @@ class BOQItemResponse(BaseModel):
     inputs: dict[str, float] = Field(default_factory=dict)
     computed_quantity: float
     unit: str
+    currency: BOQCurrencyType = "USD"
+    unit_rate_native: float | None = None
     unit_rate_usd: float | None = None
     total_cost_usd: float | None = None
+    total_cost_idr: float | None = None
+    opt_quantity: float | None = None
+    total_cost_opt_usd: float | None = None
+    total_cost_opt_idr: float | None = None
+    schedule_start_month: float | None = None
+    schedule_end_month: float | None = None
     depends_on_codes: list[str] = Field(default_factory=list)
+    parameters_used: list[str] = Field(default_factory=list)
     eval_status: Literal["OK", "ERROR", "MANUAL"]
     eval_error: str | None = None
     eval_trace: dict[str, Any] = Field(default_factory=dict)
@@ -512,6 +588,9 @@ class BOQWorkPackageSummary(BaseModel):
     work_package: str
     item_count: int
     total_cost_usd: float | None = None
+    total_cost_idr: float | None = None
+    optimized_cost_usd: float | None = None
+    optimized_cost_idr: float | None = None
     cost_share_pct: float | None = None
     parametric_cost_usd: float | None = None
     variance_pct: float | None = None
@@ -523,7 +602,17 @@ class BOQSummaryResponse(BaseModel):
     cost_restricted: bool
     item_count: int
     error_count: int
+    outline_params: BOQOutlineParams = Field(default_factory=BOQOutlineParams)
     total_boq_cost_usd: float | None = None
+    total_boq_cost_idr: float | None = None
+    total_optimized_cost_usd: float | None = None
+    total_optimized_cost_idr: float | None = None
+    prelim_cost_usd: float | None = None
+    prelim_cost_idr: float | None = None
+    target_prelim_usd: float | None = None
+    target_prelim_idr: float | None = None
+    cost_down_target_usd: float | None = None
+    cost_down_target_idr: float | None = None
     parametric_cost_usd: float | None = None
     variance_usd: float | None = None
     variance_pct: float | None = None
@@ -533,9 +622,81 @@ class BOQSummaryResponse(BaseModel):
 
 class UpdateProjectBOQRequest(BaseModel):
     items: list[BOQItemInput] = Field(..., max_length=1000)
+    outline_params: BOQOutlineParams | None = None
     expected_boq_version: int | None = Field(default=None, ge=0)
 
 
 class EvaluateBOQPreviewRequest(BaseModel):
     items: list[BOQItemInput] = Field(..., max_length=1000)
+    outline_params: BOQOutlineParams | None = None
+
+
+class PrivateRateTierRule(BaseModel):
+    max_value: float
+    rate: float = Field(..., ge=0.0)
+    label: str = Field(default="", max_length=80)
+
+
+class PrivateRateCreate(BaseModel):
+    rate_code: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    section_code: str = Field(default="", max_length=24)
+    category: str = Field(default="Prelim: Temp. Works", max_length=40)
+    name: str = Field(..., min_length=1, max_length=160)
+    unit: str = Field(default="unit", min_length=1, max_length=24)
+    currency: BOQCurrencyType = "IDR"
+    unit_rate_native: float = Field(default=0.0, ge=0.0)
+    tier_rules: list[PrivateRateTierRule] = Field(default_factory=list)
+    source_tag: str = Field(default="manual", max_length=80)
+    notes: str = Field(default="", max_length=1000)
+
+
+class PrivateRateUpdate(BaseModel):
+    section_code: str | None = Field(default=None, max_length=24)
+    category: str | None = Field(default=None, max_length=40)
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    unit: str | None = Field(default=None, min_length=1, max_length=24)
+    currency: BOQCurrencyType | None = None
+    unit_rate_native: float | None = Field(default=None, ge=0.0)
+    tier_rules: list[PrivateRateTierRule] | None = None
+    source_tag: str | None = Field(default=None, max_length=80)
+    notes: str | None = Field(default=None, max_length=1000)
+    is_active: bool | None = None
+
+
+class PrivateRateResponse(BaseModel):
+    id: int
+    rate_code: str
+    section_code: str
+    category: str
+    name: str
+    unit: str
+    currency: BOQCurrencyType
+    unit_rate_native: float
+    tier_rules: list[PrivateRateTierRule] = Field(default_factory=list)
+    source_tag: str
+    notes: str
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PrivateRateImportResponse(BaseModel):
+    filename: str
+    source_tag: str
+    created: int
+    updated: int
+    total: int
+    items: list[PrivateRateResponse] = Field(default_factory=list)
+
+
+class PrivateRateTierResolveRequest(BaseModel):
+    lookup_value: float
+
+
+class PrivateRateTierResolveResponse(BaseModel):
+    rate_code: str
+    lookup_value: float
+    resolved_rate: float
+    currency: BOQCurrencyType
+    matched_tier_label: str
 

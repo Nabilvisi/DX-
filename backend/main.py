@@ -13,14 +13,53 @@ from fastapi.staticfiles import StaticFiles
 from backend.auth import seed_demo_users
 from backend.config import PLANIE_ROOT, SAMPLE_DATA_DIR, settings
 from backend.database import Base, SessionLocal, engine
-from backend.routers import auth_router, benchmarks_router, chat_router, formulas_router, pilot_router, projects_router, system_router
+from backend.routers import auth_router, benchmarks_router, chat_router, formulas_router, pilot_router, projects_router, rates_router, system_router
 from backend.security import MaxBodySizeMiddleware, SecurityHeadersMiddleware
+from sqlalchemy import inspect as sa_inspect, text
 from backend.services.ai_engine import get_active_ai_provider
 from backend.services.boq_engine import seed_default_formulas
 from backend.services.file_parser import ensure_sample_spec_pdf
 from backend.services.sharepoint_provider import get_sharepoint_provider
 
 logger = logging.getLogger("planie.main")
+
+
+def _ensure_boq_columns(target_engine) -> None:
+    """Idempotently add newly introduced BOQ/Preliminaries columns on existing dev SQLite DBs."""
+    inspector = sa_inspect(target_engine)
+    table_names = set(inspector.get_table_names())
+    alter_stmts: list[str] = []
+
+    if "project_runs" in table_names:
+        pr_cols = {c["name"] for c in inspector.get_columns("project_runs")}
+        if "boq_params_json" not in pr_cols:
+            alter_stmts.append(
+                "ALTER TABLE project_runs ADD COLUMN boq_params_json TEXT NOT NULL DEFAULT '{}'"
+            )
+
+    if "boq_items" in table_names:
+        bi_cols = {c["name"] for c in inspector.get_columns("boq_items")}
+        required_cols = [
+            ("section_code", "VARCHAR(24) NOT NULL DEFAULT ''"),
+            ("currency", "VARCHAR(8) NOT NULL DEFAULT 'USD'"),
+            ("unit_rate_native", "FLOAT NOT NULL DEFAULT 0"),
+            ("total_cost_idr", "FLOAT NOT NULL DEFAULT 0"),
+            ("opt_quantity", "FLOAT"),
+            ("total_cost_opt_usd", "FLOAT NOT NULL DEFAULT 0"),
+            ("total_cost_opt_idr", "FLOAT NOT NULL DEFAULT 0"),
+            ("schedule_start_month", "FLOAT"),
+            ("schedule_end_month", "FLOAT"),
+        ]
+        for col_name, col_ddl in required_cols:
+            if col_name not in bi_cols:
+                alter_stmts.append(
+                    f"ALTER TABLE boq_items ADD COLUMN {col_name} {col_ddl}"
+                )
+
+    if alter_stmts:
+        with target_engine.begin() as conn:
+            for stmt in alter_stmts:
+                conn.execute(text(stmt))
 
 
 @asynccontextmanager
@@ -46,6 +85,10 @@ async def lifespan(app: FastAPI):
 
     if settings.DB_AUTO_CREATE:
         Base.metadata.create_all(bind=engine)
+        try:
+            _ensure_boq_columns(engine)
+        except Exception as exc:
+            logger.warning("boq_schema_upgrade_skipped", extra={"error_class": type(exc).__name__})
 
     db = SessionLocal()
     try:
@@ -92,6 +135,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(auth_router.router)
 app.include_router(benchmarks_router.router)
 app.include_router(formulas_router.router)
+app.include_router(rates_router.router)
 app.include_router(projects_router.router)
 app.include_router(chat_router.router)
 app.include_router(system_router.router)

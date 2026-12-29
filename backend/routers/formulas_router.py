@@ -23,7 +23,7 @@ from backend.services.formula_evaluator import (
     FormulaSyntaxError,
     ParsedRef,
     evaluate_expression,
-    inspect_formula,
+    inspect_formula_details,
     validate_formula_definition,
 )
 
@@ -58,8 +58,9 @@ def preview_formula_expression(
 ) -> FormulaPreviewResponse:
     _ = current_user
     try:
-        vars_used, refs = inspect_formula(payload.expression)
+        vars_used, refs, params_used = inspect_formula_details(payload.expression)
         ref_map = {k.strip(): float(v) for k, v in (payload.ref_values or {}).items()}
+        param_map = {k.strip(): float(v) for k, v in (payload.params or {}).items()}
 
         def _preview_ref_resolver(parsed: ParsedRef) -> float:
             full_key = f"{parsed.item_code}.{parsed.field}"
@@ -76,6 +77,7 @@ def preview_formula_expression(
             payload.inputs,
             rounding_mode=payload.rounding_mode,
             ref_resolver=_preview_ref_resolver,
+            params=param_map if param_map else None,
         )
         return FormulaPreviewResponse(
             valid=True,
@@ -85,18 +87,20 @@ def preview_formula_expression(
             substituted_expression=res["substituted_expression"],
             variables_used=vars_used,
             referenced_items=[f"{r.item_code}.{r.field}" for r in refs],
+            parameters_used=params_used,
         )
     except (FormulaSyntaxError, FormulaEvaluationError) as exc:
         try:
-            vars_used, refs = inspect_formula(payload.expression)
+            vars_used, refs, params_used = inspect_formula_details(payload.expression)
             ref_items = [f"{r.item_code}.{r.field}" for r in refs]
         except FormulaSyntaxError:
-            vars_used, ref_items = [], []
+            vars_used, ref_items, params_used = [], [], []
         return FormulaPreviewResponse(
             valid=False,
             rounding_mode=payload.rounding_mode,
             variables_used=vars_used,
             referenced_items=ref_items,
+            parameters_used=params_used,
             error=str(exc),
         )
 

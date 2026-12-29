@@ -35,6 +35,9 @@ const CATEGORIES = [
   "Façade",
   "Finishing",
   "MEP",
+  "Prelim: Temp. Works",
+  "Prelim: Worker's Facility",
+  "Prelim: Site Expenses",
   "General",
 ];
 
@@ -305,19 +308,27 @@ export const FormulaLibraryDrawer: React.FC<FormulaLibraryDrawerProps> = ({
                       = {tpl.expression}
                     </div>
 
-                    {tpl.variables_schema.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1.5">
-                        {tpl.variables_schema.map((v) => (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {tpl.parameters_used &&
+                        tpl.parameters_used.map((p) => (
                           <span
-                            key={v.name}
-                            className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700"
+                            key={`param-${p}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300"
+                            title="Reads global assumption from 01_OUTLINE"
                           >
-                            <span className="font-mono font-semibold text-slate-900">{v.name}</span>
-                            {v.unit && <span className="text-slate-500">({v.unit})</span>}
+                            01_OUTLINE: {p}
                           </span>
                         ))}
-                      </div>
-                    )}
+                      {tpl.variables_schema.map((v) => (
+                        <span
+                          key={v.name}
+                          className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700"
+                        >
+                          <span className="font-mono font-semibold text-slate-900">{v.name}</span>
+                          {v.unit && <span className="text-slate-500">({v.unit})</span>}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 ))}
                 {filteredFormulas.length === 0 && (
@@ -414,6 +425,10 @@ export const FormulaLibraryDrawer: React.FC<FormulaLibraryDrawerProps> = ({
                       <option value="round_0">Integer</option>
                       <option value="ceil">Round Up</option>
                       <option value="floor">Round Down</option>
+                      <option value="roundup_0">ROUNDUP(0)</option>
+                      <option value="roundup_neg1">ROUNDUP(-1)</option>
+                      <option value="roundup_neg2">ROUNDUP(-2)</option>
+                      <option value="roundup_neg5">ROUNDUP(-5)</option>
                       <option value="none">Exact</option>
                     </select>
                   </div>
@@ -426,7 +441,15 @@ export const FormulaLibraryDrawer: React.FC<FormulaLibraryDrawerProps> = ({
                     Expression (AST Safe Math)
                   </label>
                   <div className="flex items-center gap-1 flex-wrap">
-                    {["round(", "ceil(", "min(", "max(", "if_else(", 'ref("CON-01.qty")'].map((fn) => (
+                    {[
+                      "roundup(",
+                      "rounddown(",
+                      "iferror(",
+                      "clamp(",
+                      "if_else(",
+                      'param("gfa_sqm")',
+                      'ref("CON-01.qty")',
+                    ].map((fn) => (
                       <button
                         key={fn}
                         type="button"

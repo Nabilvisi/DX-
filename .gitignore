@@ -41,6 +41,9 @@ frontend/dist/
 
 # Internal/submission binary decks containing author metadata or personal names
 docs/AI_Working_Group_Interim_Report_*.pptx
+docs/MANE*.xlsx
+docs/*T & E*.xlsx
+docs/*.xlsm
 DX-1_Grand_Prix_2026_CRE(AI)TORS_SUMMIT_ROUND_1_Solution_Submission_PLANIE by DXpedition.pdf
 
 # Local LLM weights & Foundry cache (keep strictly outside Git)
