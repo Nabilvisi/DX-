@@ -247,6 +247,8 @@ CM_AUDIT_DETAIL_ALLOWLIST: frozenset[str] = frozenset(
         "format",
         "task_count",
         "task_version",
+        "boq_version",
+        "item_count",
         "updated_count",
         "cost_restricted",
         "provider_used",
@@ -577,3 +579,42 @@ def sanitize_chat_messages(messages: list[dict[str, Any]], role: str) -> list[di
         mc["citations"] = sanitize_citations(mc.get("citations") or [], role=role)
         out.append(mc)
     return out
+
+
+def sanitize_boq_payload(
+    payload: dict[str, Any],
+    role: str,
+    active_mode: str | None = None,
+) -> dict[str, Any]:
+    """Strip commercial unit rates and cost totals from BOQ payloads for cost-restricted roles (CM)."""
+    if not isinstance(payload, dict):
+        return {}
+    if not is_cost_restricted(role, active_mode, payload):
+        return deepcopy(payload)
+
+    cleaned = deepcopy(payload)
+    cleaned["cost_restricted"] = True
+    cleaned["total_boq_cost_usd"] = None
+    cleaned["parametric_cost_usd"] = None
+    cleaned["variance_usd"] = None
+    cleaned["variance_pct"] = None
+
+    for wp in cleaned.get("work_package_breakdown") or []:
+        if isinstance(wp, dict):
+            wp["total_cost_usd"] = None
+            wp["cost_share_pct"] = None
+            wp["parametric_cost_usd"] = None
+            wp["variance_pct"] = None
+
+    for item in cleaned.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        item["unit_rate_usd"] = None
+        item["total_cost_usd"] = None
+        if isinstance(item.get("description"), str):
+            item["description"] = redact_commercial_text(item["description"])
+        if isinstance(item.get("notes"), str):
+            item["notes"] = redact_commercial_text(item["notes"])
+
+    return cleaned
+

@@ -35,6 +35,7 @@ from backend.config import SAMPLE_DATA_DIR, UPLOADS_DIR, settings
 from backend.database import get_db
 from backend.models import (
     AuditLog,
+    BOQItem,
     ChatMessage,
     EstimateVersion,
     OutboxJob,
@@ -47,6 +48,8 @@ from backend.models import (
 )
 from backend.schemas import (
     AssumptionsModel,
+    BOQSummaryResponse,
+    EvaluateBOQPreviewRequest,
     ExportOnePagerPdfRequest,
     ExportPptxRequest,
     PilotFeedbackCreate,
@@ -61,22 +64,33 @@ from backend.schemas import (
     ReviewRecordResponse,
     ReviewSignOffRequest,
     RoleType,
+    UpdateProjectBOQRequest,
     UpdateProjectTasksRequest,
     ViewModeType,
 )
 from backend.security import validate_upload
 from backend.services.ai_engine import _strip_sensitive_recursive
+from backend.services.boq_engine import (
+    boq_row_to_dict,
+    build_boq_summary,
+    evaluate_boq_batch,
+    export_boq_excel,
+    seed_default_formulas,
+)
 from backend.services.estimation_engine import (
     evaluate_estimation_snapshot,
     generate_project_estimation,
     seed_tasks_from_parsed,
 )
 from backend.services.file_parser import ensure_sample_spec_pdf, parse_uploaded_file
+from backend.services.formula_evaluator import FormulaEvaluationError, FormulaSyntaxError
 from backend.services.onepager_pdf_generator import build_onepager_pdf
 from backend.services.pptx_generator import build_project_pptx
 from backend.services.rbac_sanitizer import (
+    is_cost_restricted,
     redact_commercial_text,
     sanitize_audit_entry,
+    sanitize_boq_payload,
     sanitize_dashboard_payload,
     sanitize_status_payload,
 )
@@ -1825,4 +1839,224 @@ def export_project_onepager_pdf(
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+def _resolve_boq_mode(
+    proj: ProjectRun,
+    current_user: User,
+    requested_mode: ViewModeType | None,
+) -> tuple[ViewModeType, bool]:
+    role: RoleType = current_user.role  # type: ignore[assignment]
+    allowed_modes = ROLE_ALLOWED_MODES.get(role, ["construction"])
+    if requested_mode is not None:
+        if requested_mode not in allowed_modes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role '{role}' is not authorized to view '{requested_mode}' mode.",
+            )
+        active_mode = requested_mode
+    else:
+        saved_mode: ViewModeType = proj.selected_mode  # type: ignore[assignment]
+        active_mode = saved_mode if saved_mode in allowed_modes else ROLE_DEFAULT_MODE[role]
+    return active_mode, is_cost_restricted(role, active_mode)
+
+
+def _load_latest_boq_dicts(db: Session, proj: ProjectRun) -> list[dict[str, Any]]:
+    rows = (
+        db.query(BOQItem)
+        .filter(BOQItem.project_id == proj.id)
+        .order_by(BOQItem.sort_order.asc(), BOQItem.id.asc())
+        .all()
+    )
+    return [boq_row_to_dict(r) for r in rows]
+
+
+@router.get("/{project_id}/boq", response_model=BOQSummaryResponse)
+def get_project_boq(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> BOQSummaryResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    active_mode, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    item_dicts = _load_latest_boq_dicts(db, proj)
+    summary = build_boq_summary(proj, item_dicts, cost_restricted=cost_restricted)
+    sanitized = sanitize_boq_payload(summary, role=current_user.role, active_mode=active_mode)
+    return BOQSummaryResponse(**sanitized)
+
+
+@router.post("/{project_id}/boq/evaluate", response_model=BOQSummaryResponse)
+def evaluate_project_boq_preview(
+    project_id: str,
+    payload: EvaluateBOQPreviewRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> BOQSummaryResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+    seed_default_formulas(db)
+
+    active_mode, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    try:
+        evaluated_items = evaluate_boq_batch(db, payload.items)
+    except (FormulaEvaluationError, FormulaSyntaxError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    summary = build_boq_summary(proj, evaluated_items, cost_restricted=cost_restricted)
+    sanitized = sanitize_boq_payload(summary, role=current_user.role, active_mode=active_mode)
+    return BOQSummaryResponse(**sanitized)
+
+
+@router.put("/{project_id}/boq", response_model=BOQSummaryResponse)
+def update_project_boq(
+    project_id: str,
+    payload: UpdateProjectBOQRequest,
+    pm_user: Annotated[User, Depends(require_pm_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> BOQSummaryResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, pm_user)
+    seed_default_formulas(db)
+
+    current_version = int(proj.boq_version or 0)
+    if payload.expected_boq_version is not None and payload.expected_boq_version != current_version:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"BOQ version conflict: expected v{payload.expected_boq_version}, "
+                f"current is v{current_version}. Refresh BOQ before saving."
+            ),
+        )
+
+    try:
+        evaluated_items = evaluate_boq_batch(db, payload.items)
+    except (FormulaEvaluationError, FormulaSyntaxError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    next_version = current_version + 1
+    if payload.expected_boq_version is not None:
+        res = db.execute(
+            update(ProjectRun)
+            .where(ProjectRun.id == proj.id, ProjectRun.boq_version == current_version)
+            .values(boq_version=next_version)
+        )
+        if res.rowcount != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"BOQ version conflict: expected v{payload.expected_boq_version}, "
+                    "another edit committed concurrently. Refresh BOQ before saving."
+                ),
+            )
+    else:
+        proj.boq_version = next_version
+
+    db.query(BOQItem).filter(BOQItem.project_id == proj.id).delete(synchronize_session=False)
+    db.flush()
+
+    for row in evaluated_items:
+        db.add(
+            BOQItem(
+                project_id=proj.id,
+                version=next_version,
+                sort_order=row["sort_order"],
+                item_code=row["item_code"],
+                wbs_code=row["wbs_code"],
+                work_package=row["work_package"],
+                description=row["description"],
+                formula_template_id=row["formula_template_id"],
+                formula_code=row["formula_code"],
+                formula_version=row["formula_version"],
+                formula_expression_snapshot=row["formula_expression"],
+                inputs_json=json.dumps(row["inputs"]),
+                computed_quantity=row["computed_quantity"],
+                unit=row["unit"],
+                unit_rate_usd=row["unit_rate_usd"],
+                total_cost_usd=row["total_cost_usd"],
+                depends_on_codes_json=json.dumps(row["depends_on_codes"]),
+                eval_status=row["eval_status"],
+                eval_error=row["eval_error"],
+                eval_trace_json=json.dumps(row["eval_trace"]),
+                notes=row["notes"],
+                updated_by_id=pm_user.id,
+            )
+        )
+
+    _record_audit(
+        db,
+        proj.id,
+        pm_user,
+        "BOQ_UPDATED",
+        {
+            "boq_version": next_version,
+            "item_count": len(evaluated_items),
+            "error_count": sum(1 for r in evaluated_items if r["eval_status"] == "ERROR"),
+        },
+    )
+    db.commit()
+    db.refresh(proj)
+
+    active_mode, cost_restricted = _resolve_boq_mode(proj, pm_user, mode)
+    persisted = _load_latest_boq_dicts(db, proj)
+    summary = build_boq_summary(proj, persisted, cost_restricted=cost_restricted)
+    sanitized = sanitize_boq_payload(summary, role=pm_user.role, active_mode=active_mode)
+    return BOQSummaryResponse(**sanitized)
+
+
+@router.get("/{project_id}/boq/export/excel")
+def export_project_boq_excel(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> Response:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    active_mode, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    item_dicts = _load_latest_boq_dicts(db, proj)
+    summary = build_boq_summary(proj, item_dicts, cost_restricted=cost_restricted)
+    sanitized = sanitize_boq_payload(summary, role=current_user.role, active_mode=active_mode)
+    xlsx_bytes = export_boq_excel(proj.title, sanitized)
+
+    _record_audit(
+        db,
+        proj.id,
+        current_user,
+        "BOQ_EXPORTED",
+        {
+            "format": "excel",
+            "mode": active_mode,
+            "cost_restricted": cost_restricted,
+            "boq_version": int(proj.boq_version or 0),
+            "item_count": len(item_dicts),
+        },
+    )
+    db.commit()
+
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", proj.title).strip("_") or "PLANIE_BOQ"
+    filename = f"PLANIE_{slug}_BOQ_{active_mode.upper()}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
 

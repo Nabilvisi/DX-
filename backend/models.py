@@ -51,6 +51,7 @@ class ProjectRun(Base):
 
     schedule_source: Mapped[str] = mapped_column(String(32), default="benchmark_template")
     task_version: Mapped[int] = mapped_column(Integer, default=0)
+    boq_version: Mapped[int] = mapped_column(Integer, default=0)
 
     ai_generation_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     human_review_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -74,6 +75,9 @@ class ProjectRun(Base):
     )
     tasks: Mapped[list["ProjectTask"]] = relationship(
         "ProjectTask", back_populates="project", cascade="all, delete-orphan"
+    )
+    boq_items: Mapped[list["BOQItem"]] = relationship(
+        "BOQItem", back_populates="project", cascade="all, delete-orphan"
     )
     pilot_feedbacks: Mapped[list["PilotFeedback"]] = relationship(
         "PilotFeedback", back_populates="project", cascade="all, delete-orphan"
@@ -229,3 +233,64 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     project: Mapped["ProjectRun | None"] = relationship("ProjectRun", back_populates="audit_logs")
+
+
+class FormulaTemplate(Base):
+    __tablename__ = "formula_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    category: Mapped[str] = mapped_column(String(40), default="General", nullable=False)
+    calc_type: Mapped[str] = mapped_column(String(24), default="quantity", nullable=False)  # quantity | cost
+    expression: Mapped[str] = mapped_column(Text, nullable=False)
+    variables_schema_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    output_unit: Mapped[str] = mapped_column(String(24), default="unit", nullable=False)
+    rounding_mode: Mapped[str] = mapped_column(String(24), default="round_2", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    boq_items: Mapped[list["BOQItem"]] = relationship("BOQItem", back_populates="formula_template")
+
+
+class BOQItem(Base):
+    __tablename__ = "boq_items"
+    __table_args__ = (
+        UniqueConstraint("project_id", "item_code", name="uq_boq_items_project_item_code"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("project_runs.id"), index=True, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    item_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    wbs_code: Mapped[str] = mapped_column(String(40), default="1", nullable=False)
+    work_package: Mapped[str] = mapped_column(String(32), default="Superstructure", nullable=False)
+    description: Mapped[str] = mapped_column(String(240), nullable=False)
+    formula_template_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("formula_templates.id", ondelete="SET NULL"), nullable=True
+    )
+    formula_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    formula_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    formula_expression_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    inputs_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    computed_quantity: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    unit: Mapped[str] = mapped_column(String(24), default="unit", nullable=False)
+    unit_rate_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    depends_on_codes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    eval_status: Mapped[str] = mapped_column(String(24), default="OK", nullable=False)  # OK | ERROR | MANUAL
+    eval_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    eval_trace_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    updated_by_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    project: Mapped["ProjectRun"] = relationship("ProjectRun", back_populates="boq_items")
+    formula_template: Mapped["FormulaTemplate | None"] = relationship("FormulaTemplate", back_populates="boq_items")
+

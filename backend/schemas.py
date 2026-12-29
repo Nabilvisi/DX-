@@ -394,3 +394,148 @@ class ProjectDashboardResponse(BaseModel):
     procurement_module: dict[str, Any] | None = None
     construction_ops_module: dict[str, Any] | None = None
     audit_trail: list[dict[str, Any]] = []
+
+
+FormulaCalcType = Literal["quantity", "cost"]
+FormulaRoundingMode = Literal["none", "round_0", "round_2", "round_3", "ceil", "floor"]
+
+
+class FormulaVariableSchema(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    label: str = Field(..., min_length=1, max_length=120)
+    unit: str = Field(default="", max_length=24)
+    default: float | None = None
+    min: float | None = None
+    max: float | None = None
+    required: bool = True
+
+
+class FormulaTemplateCreate(BaseModel):
+    code: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    name: str = Field(..., min_length=2, max_length=160)
+    description: str = Field(default="", max_length=1000)
+    category: str = Field(default="General", max_length=40)
+    calc_type: FormulaCalcType = "quantity"
+    expression: str = Field(..., min_length=1, max_length=1000)
+    variables_schema: list[FormulaVariableSchema] = Field(default_factory=list)
+    output_unit: str = Field(default="unit", min_length=1, max_length=24)
+    rounding_mode: FormulaRoundingMode = "round_2"
+
+
+class FormulaTemplateUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str | None = Field(default=None, max_length=1000)
+    category: str | None = Field(default=None, max_length=40)
+    calc_type: FormulaCalcType | None = None
+    expression: str | None = Field(default=None, min_length=1, max_length=1000)
+    variables_schema: list[FormulaVariableSchema] | None = None
+    output_unit: str | None = Field(default=None, min_length=1, max_length=24)
+    rounding_mode: FormulaRoundingMode | None = None
+    is_active: bool | None = None
+
+
+class FormulaTemplateResponse(BaseModel):
+    id: int
+    code: str
+    name: str
+    description: str
+    category: str
+    calc_type: FormulaCalcType
+    expression: str
+    variables_schema: list[FormulaVariableSchema] = Field(default_factory=list)
+    referenced_items: list[str] = Field(default_factory=list)
+    output_unit: str
+    rounding_mode: FormulaRoundingMode
+    version: int
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class FormulaPreviewRequest(BaseModel):
+    expression: str = Field(..., min_length=1, max_length=1000)
+    inputs: dict[str, float] = Field(default_factory=dict)
+    rounding_mode: FormulaRoundingMode = "round_2"
+    ref_values: dict[str, float] = Field(default_factory=dict)
+
+
+class FormulaPreviewResponse(BaseModel):
+    valid: bool
+    raw_value: float | None = None
+    value: float | None = None
+    rounding_mode: str
+    substituted_expression: str = ""
+    variables_used: list[str] = Field(default_factory=list)
+    referenced_items: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class BOQItemInput(BaseModel):
+    item_code: str = Field(..., min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
+    wbs_code: str = Field(default="1", min_length=1, max_length=40)
+    work_package: WorkPackageTaskType = "Superstructure"
+    description: str = Field(..., min_length=1, max_length=240)
+    formula_code: str | None = Field(default=None, max_length=64)
+    expression_override: str | None = Field(default=None, max_length=1000)
+    inputs: dict[str, float] = Field(default_factory=dict)
+    manual_quantity: float | None = Field(default=None, ge=0.0)
+    unit: str | None = Field(default=None, max_length=24)
+    rounding_mode: FormulaRoundingMode | None = None
+    unit_rate_usd: float = Field(default=0.0, ge=0.0)
+    notes: str = Field(default="", max_length=1000)
+
+
+class BOQItemResponse(BaseModel):
+    id: int
+    sort_order: int
+    item_code: str
+    wbs_code: str
+    work_package: str
+    description: str
+    formula_template_id: int | None = None
+    formula_code: str | None = None
+    formula_version: int | None = None
+    formula_expression: str | None = None
+    inputs: dict[str, float] = Field(default_factory=dict)
+    computed_quantity: float
+    unit: str
+    unit_rate_usd: float | None = None
+    total_cost_usd: float | None = None
+    depends_on_codes: list[str] = Field(default_factory=list)
+    eval_status: Literal["OK", "ERROR", "MANUAL"]
+    eval_error: str | None = None
+    eval_trace: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+
+
+class BOQWorkPackageSummary(BaseModel):
+    work_package: str
+    item_count: int
+    total_cost_usd: float | None = None
+    cost_share_pct: float | None = None
+    parametric_cost_usd: float | None = None
+    variance_pct: float | None = None
+
+
+class BOQSummaryResponse(BaseModel):
+    project_id: str
+    boq_version: int
+    cost_restricted: bool
+    item_count: int
+    error_count: int
+    total_boq_cost_usd: float | None = None
+    parametric_cost_usd: float | None = None
+    variance_usd: float | None = None
+    variance_pct: float | None = None
+    work_package_breakdown: list[BOQWorkPackageSummary] = Field(default_factory=list)
+    items: list[BOQItemResponse] = Field(default_factory=list)
+
+
+class UpdateProjectBOQRequest(BaseModel):
+    items: list[BOQItemInput] = Field(..., max_length=1000)
+    expected_boq_version: int | None = Field(default=None, ge=0)
+
+
+class EvaluateBOQPreviewRequest(BaseModel):
+    items: list[BOQItemInput] = Field(..., max_length=1000)
+

@@ -13,9 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from backend.auth import seed_demo_users
 from backend.config import PLANIE_ROOT, SAMPLE_DATA_DIR, settings
 from backend.database import Base, SessionLocal, engine
-from backend.routers import auth_router, benchmarks_router, chat_router, pilot_router, projects_router, system_router
+from backend.routers import auth_router, benchmarks_router, chat_router, formulas_router, pilot_router, projects_router, system_router
 from backend.security import MaxBodySizeMiddleware, SecurityHeadersMiddleware
 from backend.services.ai_engine import get_active_ai_provider
+from backend.services.boq_engine import seed_default_formulas
 from backend.services.file_parser import ensure_sample_spec_pdf
 from backend.services.sharepoint_provider import get_sharepoint_provider
 
@@ -49,8 +50,9 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_demo_users(db)
+        seed_default_formulas(db)
     except Exception as exc:
-        logger.warning("seed_demo_users_skipped", extra={"error_class": type(exc).__name__})
+        logger.warning("seed_startup_skipped", extra={"error_class": type(exc).__name__})
     finally:
         db.close()
 
@@ -89,6 +91,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(auth_router.router)
 app.include_router(benchmarks_router.router)
+app.include_router(formulas_router.router)
 app.include_router(projects_router.router)
 app.include_router(chat_router.router)
 app.include_router(system_router.router)
