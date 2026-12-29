@@ -55,6 +55,19 @@ def test_mspdi_xml_and_excel_schedule_exports_with_cm_rbac(
     assert any(t.find(f"{ns}PredecessorLink") is not None for t in task_nodes)
     assert any((t.findtext(f"{ns}Duration") or "").startswith("PT") for t in task_nodes)
 
+    calendar = root.find(f".//{ns}Calendars/{ns}Calendar")
+    assert calendar is not None
+    week_days = calendar.findall(f"{ns}WeekDays/{ns}WeekDay")
+    working_types = {
+        int(wd.findtext(f"{ns}DayType"))
+        for wd in week_days
+        if wd.findtext(f"{ns}DayWorking") == "1"
+    }
+    assert working_types == {2, 3, 4, 5, 6, 7}
+    for wd in week_days:
+        if wd.findtext(f"{ns}DayWorking") == "1":
+            assert len(wd.findall(f"{ns}WorkingTimes/{ns}WorkingTime")) == 2
+
     reparsed = parse_uploaded_file(xml_resp.content, "roundtrip_schedule.xml")
     assert reparsed["file_type"] == "schedule"
     assert reparsed["extraction_method"] == "mspdi_xml"

@@ -126,12 +126,18 @@ def export_mspdi_xml(
             _sub(c_el, "Name", cal_name)
             _sub(c_el, "IsBaseCalendar", 1 if cal.get("is_base_calendar", True) else 0)
 
-            working_days = set(int(d) for d in (cal.get("working_days") or [2, 3, 4, 5, 6]))
+            working_days = set(int(d) for d in (cal.get("working_days") or [2, 3, 4, 5, 6, 7]))
             wds_el = _sub(c_el, "WeekDays")
             for day_type in range(1, 8):
                 wd_el = _sub(wds_el, "WeekDay")
                 _sub(wd_el, "DayType", day_type)
                 _sub(wd_el, "DayWorking", 1 if day_type in working_days else 0)
+                if day_type in working_days:
+                    times_el = _sub(wd_el, "WorkingTimes")
+                    for from_time, to_time in (("08:00:00", "12:00:00"), ("13:00:00", "17:00:00")):
+                        time_el = _sub(times_el, "WorkingTime")
+                        _sub(time_el, "FromTime", from_time)
+                        _sub(time_el, "ToTime", to_time)
 
             exceptions = cal.get("exceptions") or []
             if exceptions:
