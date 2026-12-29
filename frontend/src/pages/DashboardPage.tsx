@@ -4,11 +4,13 @@ import {
   AlertCircle,
   Award,
   BarChart3,
+  Calculator,
   Calendar,
   CheckCircle2,
   ClipboardCheck,
   Database,
   Download,
+  ExternalLink,
   FileCheck2,
   FileText,
   Lock,
@@ -386,6 +388,19 @@ export const DashboardPage: React.FC = () => {
                 <span>{isApproved ? "Pilot Feedback" : "UAT Feedback"}</span>
               </button>
             </div>
+
+            {/* Open BOQ Calculation Workspace in New Tab */}
+            <a
+              href={`/projects/${projectId}/boq?mode=${data.active_mode}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-xs font-bold text-teal-200 transition"
+              title="Open BOQ Calculation & Formula Library in a new browser tab"
+            >
+              <Calculator className="w-3.5 h-3.5 text-teal-300" />
+              <span>BOQ Calculator</span>
+              <ExternalLink className="w-3 h-3 opacity-80" />
+            </a>
 
             {/* AI Review Chatbot Toggle */}
             <button

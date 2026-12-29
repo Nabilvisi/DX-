@@ -522,3 +522,119 @@ export interface PilotSummaryResponse {
   avg_cost_variance_pct: number | null;
   ied_usability_status: "APPROVED" | "PENDING" | "NOT_APPROVED";
 }
+
+export type FormulaCalcType = "quantity" | "cost";
+export type FormulaRoundingMode = "none" | "round_0" | "round_2" | "round_3" | "ceil" | "floor";
+
+export interface FormulaVariableSchema {
+  name: string;
+  label: string;
+  unit: string;
+  default: number | null;
+  min?: number | null;
+  max?: number | null;
+  required?: boolean;
+}
+
+export interface FormulaTemplate {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  category: string;
+  calc_type: FormulaCalcType;
+  expression: string;
+  variables_schema: FormulaVariableSchema[];
+  referenced_items: string[];
+  output_unit: string;
+  rounding_mode: FormulaRoundingMode;
+  version: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FormulaTemplateCreatePayload {
+  code: string;
+  name: string;
+  description: string;
+  category: string;
+  calc_type: FormulaCalcType;
+  expression: string;
+  variables_schema: FormulaVariableSchema[];
+  output_unit: string;
+  rounding_mode: FormulaRoundingMode;
+}
+
+export interface FormulaPreviewResponse {
+  valid: boolean;
+  raw_value: number | null;
+  value: number | null;
+  rounding_mode: string;
+  substituted_expression: string;
+  variables_used: string[];
+  referenced_items: string[];
+  error: string | null;
+}
+
+export interface BOQItemInput {
+  item_code: string;
+  wbs_code: string;
+  work_package: WorkPackageTaskType;
+  description: string;
+  formula_code: string | null;
+  expression_override: string | null;
+  inputs: Record<string, number>;
+  manual_quantity: number | null;
+  unit: string | null;
+  rounding_mode: FormulaRoundingMode | null;
+  unit_rate_usd: number;
+  notes: string;
+}
+
+export interface BOQItemRow {
+  id: number;
+  sort_order: number;
+  item_code: string;
+  wbs_code: string;
+  work_package: WorkPackageTaskType | string;
+  description: string;
+  formula_template_id: number | null;
+  formula_code: string | null;
+  formula_version: number | null;
+  formula_expression: string | null;
+  inputs: Record<string, number>;
+  computed_quantity: number;
+  unit: string;
+  unit_rate_usd: number | null;
+  total_cost_usd: number | null;
+  depends_on_codes: string[];
+  eval_status: "OK" | "ERROR" | "MANUAL";
+  eval_error: string | null;
+  eval_trace: Record<string, unknown>;
+  notes: string;
+}
+
+export interface BOQWorkPackageSummary {
+  work_package: string;
+  item_count: number;
+  total_cost_usd: number | null;
+  cost_share_pct: number | null;
+  parametric_cost_usd: number | null;
+  variance_pct: number | null;
+}
+
+export interface BOQSummaryResponse {
+  project_id: string;
+  boq_version: number;
+  cost_restricted: boolean;
+  item_count: number;
+  error_count: number;
+  total_boq_cost_usd: number | null;
+  parametric_cost_usd: number | null;
+  variance_usd: number | null;
+  variance_pct: number | null;
+  work_package_breakdown: BOQWorkPackageSummary[];
+  items: BOQItemRow[];
+}
+

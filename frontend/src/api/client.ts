@@ -3,11 +3,17 @@ import type {
   AuthConfigResponse,
   BenchmarkExcelUploadResponse,
   BenchmarkSyncResponse,
+  BOQItemInput,
+  BOQSummaryResponse,
   ChangePasswordResponse,
   ChatCitation,
   ChatHistoryResponse,
   ChatMessageItem,
   DemoAccountInfo,
+  FormulaPreviewResponse,
+  FormulaRoundingMode,
+  FormulaTemplate,
+  FormulaTemplateCreatePayload,
   LlmTestResponse,
   PilotFeedbackItem,
   PilotFeedbackPayload,
@@ -633,5 +639,86 @@ export const api = {
     const match = disposition.match(/filename="?([^"]+)"?/i);
     const filename = match ? match[1] : `PLANIE_OnePager_${draftPreview ? "DRAFT" : "FINAL"}.pdf`;
     return { blob: await resp.blob(), filename };
+  },
+
+  listFormulas: (params?: { category?: string; calc_type?: "quantity" | "cost" }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.calc_type) qs.set("calc_type", params.calc_type);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<FormulaTemplate[]>(`/api/formulas${suffix}`);
+  },
+
+  createFormula: (payload: FormulaTemplateCreatePayload) =>
+    apiFetch<FormulaTemplate>("/api/formulas", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  previewFormula: (payload: {
+    expression: string;
+    inputs: Record<string, number>;
+    rounding_mode: FormulaRoundingMode;
+    ref_values?: Record<string, number>;
+  }) =>
+    apiFetch<FormulaPreviewResponse>("/api/formulas/preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getProjectBoq: (projectId: string, mode?: ViewModeType) => {
+    const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq${qs}`);
+  },
+
+  evaluateProjectBoq: (projectId: string, items: BOQItemInput[], mode?: ViewModeType) => {
+    const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq/evaluate${qs}`, {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    });
+  },
+
+  saveProjectBoq: (
+    projectId: string,
+    items: BOQItemInput[],
+    expectedBoqVersion?: number,
+    mode?: ViewModeType
+  ) => {
+    const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    return apiFetch<BOQSummaryResponse>(`/api/projects/${projectId}/boq${qs}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        items,
+        expected_boq_version: expectedBoqVersion ?? null,
+      }),
+    });
+  },
+
+  exportBoqExcel: async (
+    projectId: string,
+    activeMode?: ViewModeType
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const token = getStoredToken();
+    const qs = activeMode ? `?mode=${encodeURIComponent(activeMode)}` : "";
+    const resp = await fetch(`/api/projects/${projectId}/boq/export/excel${qs}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      let detail = `BOQ Excel export failed (${resp.status})`;
+      try {
+        const err = await resp.json();
+        if (err?.detail) detail = err.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    return {
+      blob: await resp.blob(),
+      filename: match ? match[1] : "PLANIE_BOQ.xlsx",
+    };
   },
 };

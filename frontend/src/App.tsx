@@ -2,6 +2,7 @@ import React from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { BoqCalculationPage } from "./pages/BoqCalculationPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PipelineProcessingPage } from "./pages/PipelineProcessingPage";
@@ -51,6 +52,14 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute>
                     <DashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/projects/:projectId/boq"
+                element={
+                  <ProtectedRoute>
+                    <BoqCalculationPage />
                   </ProtectedRoute>
                 }
               />
