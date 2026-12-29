@@ -572,3 +572,60 @@ def test_preliminaries_multicurrency_optimized_scenario_rbac_and_multisheet_exce
     assert "Native Unit Rate" not in cm_hdrs
     assert "Total Cost (IDR)" not in cm_hdrs
     assert "Optimized Total (USD)" not in cm_hdrs
+
+
+def test_cost_type_formula_excel_export_does_not_multiply_by_zero_unit_rate(
+    client: TestClient,
+    pm_headers: dict[str, str],
+) -> None:
+    """Regression test: calc_type='cost' formulas (e.g. PRELIM_PLUMBING_ACCESSORIES)
+    compute native cost directly as Computed Qty, so Excel Total Cost formulas must
+    convert Computed Qty via FX VLOOKUP without multiplying by Native Unit Rate (0)."""
+    project_id = _create_ready_sample_project(client, pm_headers, title="Cost Formula Export Test")
+    payload = {
+        "expected_boq_version": 0,
+        "outline_params": {"fx_usd_idr": 16000.0},
+        "items": [
+            {
+                "sort_order": 1,
+                "item_code": "A10-PLMB",
+                "wbs_code": "A.10.01",
+                "work_package": "Prelim: Temp. Works",
+                "section_code": "A10",
+                "description": "Plumbing Accessories Allowance",
+                "formula_code": "PRELIM_PLUMBING_ACCESSORIES",
+                "inputs": {"pipe_subtotal": 50_000_000.0, "allowance_pct": 20.0},
+                "currency": "IDR",
+                "unit_rate_native": 0.0,
+            }
+        ],
+    }
+    put_resp = client.put(f"/api/projects/{project_id}/boq", json=payload, headers=pm_headers)
+    assert put_resp.status_code == 200
+    saved = put_resp.json()
+    item = saved["items"][0]
+    assert item["computed_quantity"] == 10_000_000.0
+    assert item["total_cost_idr"] == 10_000_000.0
+    assert item["total_cost_usd"] == 625.0
+
+    xlsx_resp = client.get(f"/api/projects/{project_id}/boq/export/excel", headers=pm_headers)
+    assert xlsx_resp.status_code == 200
+    wb = load_workbook(io.BytesIO(xlsx_resp.content), data_only=False)
+    ws = wb["BOQ Calculation"]
+    hdrs = {
+        ws.cell(row=4, column=c).value: c
+        for c in range(1, ws.max_column + 1)
+        if ws.cell(row=4, column=c).value
+    }
+    from openpyxl.utils import get_column_letter
+
+    nrate_l = get_column_letter(hdrs["Native Unit Rate"])
+    rate_usd_l = get_column_letter(hdrs["Unit Rate (USD)"])
+    cost_idr_formula = str(ws.cell(row=5, column=hdrs["Total Cost (IDR)"]).value)
+    cost_usd_formula = str(ws.cell(row=5, column=hdrs["Total Cost (USD)"]).value)
+
+    assert "VLOOKUP(" in cost_idr_formula
+    assert f"*{nrate_l}5" not in cost_idr_formula
+    assert f"*{rate_usd_l}5" not in cost_usd_formula
+    assert "VLOOKUP(" in cost_usd_formula
+
