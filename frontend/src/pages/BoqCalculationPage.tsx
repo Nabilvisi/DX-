@@ -1069,10 +1069,18 @@ export const BoqCalculationPage: React.FC = () => {
 
         {/* Collapsible 01_OUTLINE Master Assumptions Panel */}
         <div className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">
-          <button
-            type="button"
+          <div
+            role="button"
+            tabIndex={0}
+            aria-expanded={outlineOpen}
             onClick={() => setOutlineOpen((o) => !o)}
-            className="w-full px-4 py-2.5 bg-amber-50/70 hover:bg-amber-50 flex items-center justify-between text-left transition"
+            onKeyDown={(e) => {
+              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                setOutlineOpen((o) => !o);
+              }
+            }}
+            className="w-full px-4 py-2.5 bg-amber-50/70 hover:bg-amber-50 flex items-center justify-between text-left transition cursor-pointer"
           >
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
               <SlidersHorizontal className="w-4 h-4 text-amber-700" />
@@ -1115,7 +1123,7 @@ export const BoqCalculationPage: React.FC = () => {
                 <ChevronDown className="w-4 h-4 text-slate-500" />
               )}
             </div>
-          </button>
+          </div>
 
           {outlineOpen && (
             <div className="p-4 border-t border-amber-200 space-y-4">

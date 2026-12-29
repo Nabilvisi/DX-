@@ -1763,6 +1763,53 @@ def export_boq_excel(
     for c_i in range(first_m_col, last_m_col + 1):
         ws_mat.column_dimensions[get_column_letter(c_i)].width = 6
 
+    # Monthly total / cumulative % rows + S-curve chart (live formulas over the matrix grid)
+    if scheduled_items:
+        from openpyxl.chart import LineChart, Reference
+
+        last_item_row = 4 + len(scheduled_items) - 1
+        tot_row = last_item_row + 2
+        cum_row = tot_row + 1
+        pct_row = tot_row + 2
+        ws_mat.cell(row=tot_row, column=1, value="Monthly Total (all items)").font = bold_font
+        ws_mat.cell(row=cum_row, column=1, value="Cumulative").font = bold_font
+        ws_mat.cell(row=pct_row, column=1, value="Cumulative %  (S-Curve)").font = bold_font
+        for m in range(1, n_months + 1):
+            col = first_m_col + m - 1
+            cl = get_column_letter(col)
+            ws_mat.cell(row=3, column=col).value = f"M{m}"
+            t = ws_mat.cell(row=tot_row, column=col, value=f"=SUM({cl}4:{cl}{last_item_row})")
+            t.fill = blue_output
+            t.border = border
+            t.number_format = "0.##"
+            prev = f"+{get_column_letter(col - 1)}{cum_row}" if m > 1 else ""
+            cc = ws_mat.cell(row=cum_row, column=col, value=f"={cl}{tot_row}{prev}")
+            cc.fill = blue_output
+            cc.border = border
+            cc.number_format = "0.##"
+            pc = ws_mat.cell(
+                row=pct_row,
+                column=col,
+                value=f"=IFERROR({cl}{cum_row}/${last_m_l}${cum_row},0)",
+            )
+            pc.fill = blue_output
+            pc.border = border
+            pc.number_format = "0%"
+        chart = LineChart()
+        chart.title = "S-Curve — Cumulative Resource Loading"
+        chart.y_axis.title = "Cumulative %"
+        chart.x_axis.title = "Month"
+        chart.y_axis.number_format = "0%"
+        chart.height = 8
+        chart.width = 22
+        chart.add_data(
+            Reference(ws_mat, min_col=first_m_col - 1, max_col=last_m_col, min_row=pct_row, max_row=pct_row),
+            from_rows=True,
+            titles_from_data=False,
+        )
+        chart.set_categories(Reference(ws_mat, min_col=first_m_col, max_col=last_m_col, min_row=3, max_row=3))
+        ws_mat.add_chart(chart, f"A{pct_row + 3}")
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

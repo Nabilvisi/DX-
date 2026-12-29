@@ -629,3 +629,39 @@ def test_cost_type_formula_excel_export_does_not_multiply_by_zero_unit_rate(
     assert f"*{rate_usd_l}5" not in cost_usd_formula
     assert "VLOOKUP(" in cost_usd_formula
 
+
+def test_monthly_matrix_sheet_has_scurve_rows_and_chart(
+    client: TestClient,
+    pm_headers: dict[str, str],
+) -> None:
+    project_id = _create_ready_sample_project(client, pm_headers, title="S-Curve Export Test")
+    payload = {
+        "expected_boq_version": 0,
+        "outline_params": {"duration_months": 6.0, "fx_usd_idr": 16000.0},
+        "items": [
+            {
+                "sort_order": 1,
+                "item_code": "B1-MTRX",
+                "wbs_code": "B.01",
+                "work_package": "Prelim: Site Expenses",
+                "section_code": "B1",
+                "description": "Staff matrix",
+                "formula_code": "PRELIM_MONTHLY_MATRIX_SUM",
+                "inputs": {"matrix_sum": 0, "effective_rate": 1.0},
+                "currency": "IDR",
+                "unit_rate_native": 1_000_000.0,
+                "monthly_allocations": {"1": 2, "2": 4, "3": 4, "4": 2},
+            }
+        ],
+    }
+    assert client.put(f"/api/projects/{project_id}/boq", json=payload, headers=pm_headers).status_code == 200
+    xlsx = client.get(f"/api/projects/{project_id}/boq/export/excel", headers=pm_headers)
+    assert xlsx.status_code == 200
+    wb = load_workbook(io.BytesIO(xlsx.content), data_only=False)
+    ws = wb["Monthly Schedule Matrix"]
+    labels = {str(ws.cell(row=r, column=1).value) for r in range(1, ws.max_row + 1)}
+    assert "Monthly Total (all items)" in labels
+    assert "Cumulative" in labels
+    assert any(lbl.startswith("Cumulative %") for lbl in labels)
+    assert len(ws._charts) == 1
+
