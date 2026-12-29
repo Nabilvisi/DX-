@@ -390,6 +390,10 @@ DEFAULT_FORMULA_TEMPLATES: list[dict[str, Any]] = [
     },
 ]
 
+_COST_FORMULA_CODES = {
+    t["code"] for t in DEFAULT_FORMULA_TEMPLATES if t.get("calc_type") == "cost"
+}
+
 
 def _normalize_monthly_allocations(raw: dict[str, Any] | None) -> tuple[dict[str, float], float, float]:
     """Normalize month->units mapping (keys '1'..'120') and return (cleaned, peak, total)."""
@@ -1399,19 +1403,38 @@ def export_boq_excel(
         if not cost_restricted and cur_l and nrate_l and rate_usd_l:
             cur_val = str(item.get("currency") or "USD").upper()
             nrate_val = float(item.get("unit_rate_native") if item.get("unit_rate_native") is not None else item.get("unit_rate_usd") or 0.0)
+            is_cost_formula = (
+                (item.get("calc_type") == "cost" or str(item.get("formula_code") or "") in _COST_FORMULA_CODES)
+                and bool(expr)
+                and item.get("eval_status") == "OK"
+            )
             row_values.append(cur_val)
             row_values.append(nrate_val)
             row_values.append(
                 f'=IF({cur_l}{r}="USD",{nrate_l}{r},IFERROR({nrate_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE)/{fx_usd_cell},0))'
             )
-            row_values.append(f"={qty_l}{r}*{rate_usd_l}{r}")
-            row_values.append(
-                f"=IFERROR({qty_l}{r}*{nrate_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE),0)"
-            )
-            row_values.append(f"={opt_qty_l}{r}*{rate_usd_l}{r}")
-            row_values.append(
-                f"=IFERROR({opt_qty_l}{r}*{nrate_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE),0)"
-            )
+            if is_cost_formula:
+                row_values.append(
+                    f'=IF({cur_l}{r}="USD",{qty_l}{r},IFERROR({qty_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE)/{fx_usd_cell},0))'
+                )
+                row_values.append(
+                    f"=IFERROR({qty_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE),0)"
+                )
+                row_values.append(
+                    f'=IF({cur_l}{r}="USD",{opt_qty_l}{r},IFERROR({opt_qty_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE)/{fx_usd_cell},0))'
+                )
+                row_values.append(
+                    f"=IFERROR({opt_qty_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE),0)"
+                )
+            else:
+                row_values.append(f"={qty_l}{r}*{rate_usd_l}{r}")
+                row_values.append(
+                    f"=IFERROR({qty_l}{r}*{nrate_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE),0)"
+                )
+                row_values.append(f"={opt_qty_l}{r}*{rate_usd_l}{r}")
+                row_values.append(
+                    f"=IFERROR({opt_qty_l}{r}*{nrate_l}{r}*VLOOKUP({cur_l}{r},{fx_lookup_range},2,FALSE),0)"
+                )
 
         trace_obj = item.get("eval_trace") or {}
         trace_note = trace_obj.get("substituted_expression") or item.get("eval_error") or item.get("notes") or ""
