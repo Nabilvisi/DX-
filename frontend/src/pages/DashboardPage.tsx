@@ -29,6 +29,7 @@ import { ManpowerChartCard } from "../components/ManpowerChartCard";
 import { Navbar } from "../components/Navbar";
 import { PilotFeedbackModal } from "../components/PilotFeedbackModal";
 import { PilotKpiSummaryModal } from "../components/PilotKpiSummaryModal";
+import { PrelimBoqDashboardCard } from "../components/PrelimBoqDashboardCard";
 import { SCurveScheduleCard } from "../components/SCurveScheduleCard";
 import { SystemStatusModal } from "../components/SystemStatusModal";
 import { TaskEditorDrawer } from "../components/TaskEditorDrawer";
@@ -555,6 +556,15 @@ export const DashboardPage: React.FC = () => {
       <main className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-5 pb-24 sm:pb-20 space-y-5 flex-1">
         {/* Top 4 KPI Summary Strip */}
         <KpiStrip data={data} />
+
+        {/* BOQ & Preliminaries (T&E) Snapshot Card */}
+        {projectId && (
+          <PrelimBoqDashboardCard
+            projectId={projectId}
+            activeMode={data.active_mode}
+            costRestricted={Boolean(data.cost_restricted)}
+          />
+        )}
 
         {/* 2x2 Main Estimation Modules Grid */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">

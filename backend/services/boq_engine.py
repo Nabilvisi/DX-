@@ -374,7 +374,43 @@ DEFAULT_FORMULA_TEMPLATES: list[dict[str, Any]] = [
         "output_unit": "unit.month",
         "rounding_mode": "roundup_0",
     },
+    {
+        "code": "PRELIM_MONTHLY_MATRIX_SUM",
+        "name": "Monthly Matrix Allocation (Staff / Equipment)",
+        "description": "Multiplies total man-months or unit-months summed from the Monthly Schedule Matrix (M1..MN) by effective rate factor.",
+        "category": "Prelim: Site Expenses",
+        "calc_type": "quantity",
+        "expression": "matrix_sum * effective_rate",
+        "variables_schema": [
+            {"name": "matrix_sum", "label": "Monthly Matrix Sum", "unit": "unit.month", "default": 0.0, "min": 0.0, "required": True},
+            {"name": "effective_rate", "label": "Effective Rate Factor", "unit": "0-2", "default": 1.0, "min": 0.0, "max": 2.0, "required": True},
+        ],
+        "output_unit": "man.month",
+        "rounding_mode": "round_2",
+    },
 ]
+
+
+def _normalize_monthly_allocations(raw: dict[str, Any] | None) -> tuple[dict[str, float], float, float]:
+    """Normalize month->units mapping (keys '1'..'120') and return (cleaned, peak, total)."""
+    if not raw or not isinstance(raw, dict):
+        return {}, 0.0, 0.0
+    cleaned: dict[str, float] = {}
+    for k, v in raw.items():
+        try:
+            m_int = int(str(k).strip().lstrip("mM"))
+            val = float(v)
+        except (TypeError, ValueError):
+            continue
+        if m_int < 1 or m_int > 120 or not math.isfinite(val) or val < 0:
+            continue
+        if val > 0:
+            cleaned[str(m_int)] = round(val, 4)
+    if not cleaned:
+        return {}, 0.0, 0.0
+    vals = list(cleaned.values())
+    ordered = {str(m): cleaned[str(m)] for m in sorted(int(k) for k in cleaned.keys())}
+    return ordered, round(max(vals), 4), round(sum(vals), 4)
 
 
 def _parametric_work_package_costs(proj: ProjectRun) -> tuple[float | None, dict[str, float]]:
@@ -755,6 +791,25 @@ def evaluate_boq_batch(
         eval_error: str | None = None
         eval_trace: dict[str, Any] = {}
         clean_inputs = {str(k): float(v) for k, v in (item.inputs or {}).items()}
+        monthly_alloc, monthly_peak, monthly_total = _normalize_monthly_allocations(
+            getattr(item, "monthly_allocations", None)
+        )
+        start_month = item.schedule_start_month
+        end_month = item.schedule_end_month
+        if monthly_alloc:
+            m_keys = [int(k) for k in monthly_alloc.keys()]
+            if start_month is None:
+                start_month = float(min(m_keys))
+            if end_month is None:
+                end_month = float(max(m_keys))
+            if monthly_total > 0 and (
+                "matrix_sum" in clean_inputs
+                or (tpl is not None and tpl.code == "PRELIM_MONTHLY_MATRIX_SUM")
+                or (expression and "matrix_sum" in expression)
+            ):
+                clean_inputs["matrix_sum"] = monthly_total
+            if monthly_peak > 0 and expression and "matrix_peak" in expression:
+                clean_inputs["matrix_peak"] = monthly_peak
 
         if expression:
             try:
@@ -849,8 +904,11 @@ def evaluate_boq_batch(
             "opt_quantity": opt_qty_val,
             "total_cost_opt_usd": total_cost_opt_usd,
             "total_cost_opt_idr": total_cost_opt_idr,
-            "schedule_start_month": item.schedule_start_month,
-            "schedule_end_month": item.schedule_end_month,
+            "schedule_start_month": start_month,
+            "schedule_end_month": end_month,
+            "monthly_allocations": monthly_alloc,
+            "monthly_peak": monthly_peak,
+            "monthly_total": monthly_total,
             "depends_on_codes": meta["dep_codes"],
             "parameters_used": meta["params_used"],
             "eval_status": eval_status,
@@ -899,6 +957,12 @@ def boq_row_to_dict(row: BOQItem) -> dict[str, Any]:
         total_opt_usd = total_usd
         total_opt_idr = total_idr
 
+    try:
+        raw_alloc = json.loads(getattr(row, "monthly_allocations_json", "{}") or "{}")
+    except ValueError:
+        raw_alloc = {}
+    m_alloc, m_peak, m_total = _normalize_monthly_allocations(raw_alloc)
+
     return {
         "id": row.id,
         "sort_order": row.sort_order,
@@ -924,6 +988,9 @@ def boq_row_to_dict(row: BOQItem) -> dict[str, Any]:
         "total_cost_opt_idr": total_opt_idr,
         "schedule_start_month": getattr(row, "schedule_start_month", None),
         "schedule_end_month": getattr(row, "schedule_end_month", None),
+        "monthly_allocations": m_alloc,
+        "monthly_peak": m_peak,
+        "monthly_total": m_total,
         "depends_on_codes": deps,
         "parameters_used": params_used,
         "eval_status": row.eval_status,
@@ -1278,6 +1345,17 @@ def export_boq_excel(
         if cost_usd_l:
             item_cell_map[(code, "cost")] = f"{cost_usd_l}{r}"
 
+    # Pre-compute Monthly Schedule Matrix rows so BOQ Calculation can link matrix_sum live!
+    scheduled_items = [
+        it
+        for it in items
+        if (it.get("monthly_allocations") and len(it.get("monthly_allocations") or {}) > 0)
+        or (it.get("schedule_start_month") is not None and it.get("schedule_end_month") is not None)
+    ]
+    mat_row_by_code: dict[str, int] = {
+        str(it.get("item_code") or ""): 4 + off for off, it in enumerate(scheduled_items)
+    }
+
     for offset, item in enumerate(items):
         r = first_data_row + offset
         inputs_dict = item.get("inputs") or {}
@@ -1302,8 +1380,13 @@ def export_boq_excel(
             sanitize_spreadsheet_cell(expr or ""),
             sanitize_spreadsheet_cell(item.get("section_code") or ""),
         ]
+        item_alloc = item.get("monthly_allocations") or {}
+        mat_row = mat_row_by_code.get(str(item.get("item_code") or ""))
         for pk in param_keys:
-            row_values.append(float(inputs_dict[pk]) if pk in inputs_dict else None)
+            if pk == "matrix_sum" and item_alloc and mat_row is not None:
+                row_values.append(f"='Monthly Schedule Matrix'!H{mat_row}")
+            else:
+                row_values.append(float(inputs_dict[pk]) if pk in inputs_dict else None)
 
         qty_val = excel_qty_formula if excel_qty_formula else float(item.get("computed_quantity") or 0.0)
         row_values.append(qty_val)
@@ -1601,22 +1684,27 @@ def export_boq_excel(
         cell.border = border
         cell.alignment = Alignment(horizontal="center")
 
-    scheduled_items = [
-        it for it in items if it.get("schedule_start_month") is not None and it.get("schedule_end_month") is not None
-    ]
     first_m_col = 9
     last_m_col = first_m_col + n_months - 1
     first_m_l = get_column_letter(first_m_col)
     last_m_l = get_column_letter(last_m_col)
 
     for idx, it in enumerate(scheduled_items, start=4):
+        it_alloc = it.get("monthly_allocations") or {}
+        has_alloc = len(it_alloc) > 0
         ws_mat.cell(row=idx, column=1, value=sanitize_spreadsheet_cell(it.get("item_code"))).border = border
         ws_mat.cell(row=idx, column=2, value=sanitize_spreadsheet_cell(it.get("section_code") or "")).border = border
         ws_mat.cell(row=idx, column=3, value=sanitize_spreadsheet_cell(it.get("description"))).border = border
-        sc = ws_mat.cell(row=idx, column=4, value=float(it["schedule_start_month"]))
+        s_val = it.get("schedule_start_month")
+        e_val = it.get("schedule_end_month")
+        if s_val is None and has_alloc:
+            s_val = min(int(k) for k in it_alloc.keys())
+        if e_val is None and has_alloc:
+            e_val = max(int(k) for k in it_alloc.keys())
+        sc = ws_mat.cell(row=idx, column=4, value=float(s_val or 1.0))
         sc.fill = yellow_input
         sc.border = border
-        ec = ws_mat.cell(row=idx, column=5, value=float(it["schedule_end_month"]))
+        ec = ws_mat.cell(row=idx, column=5, value=float(e_val or 1.0))
         ec.fill = yellow_input
         ec.border = border
         inputs_d = it.get("inputs") or {}
@@ -1631,7 +1719,13 @@ def export_boq_excel(
         tt.fill = blue_output
         tt.border = border
         for m in range(1, n_months + 1):
-            mc = ws_mat.cell(row=idx, column=first_m_col + m - 1, value=f"=IF(AND({m}>=$D{idx},{m}<=$E{idx}),$F{idx},0)")
+            if has_alloc:
+                val = float(it_alloc.get(str(m), 0.0))
+                mc = ws_mat.cell(row=idx, column=first_m_col + m - 1, value=val)
+                if val > 0:
+                    mc.fill = yellow_input
+            else:
+                mc = ws_mat.cell(row=idx, column=first_m_col + m - 1, value=f"=IF(AND({m}>=$D{idx},{m}<=$E{idx}),$F{idx},0)")
             mc.border = border
             mc.number_format = "0.##"
 
@@ -1770,6 +1864,10 @@ def sync_project_boq_from_tasks(
             trace_dict = json.loads(row.eval_trace_json or "{}")
         except ValueError:
             trace_dict = {}
+        try:
+            alloc_dict = json.loads(getattr(row, "monthly_allocations_json", "{}") or "{}")
+        except ValueError:
+            alloc_dict = {}
         rounding_val = trace_dict.get("rounding_mode")
         item_inputs.append(
             BOQItemInput(
@@ -1794,6 +1892,7 @@ def sync_project_boq_from_tasks(
                 opt_quantity=row.opt_quantity,
                 schedule_start_month=row.schedule_start_month,
                 schedule_end_month=row.schedule_end_month,
+                monthly_allocations=alloc_dict if isinstance(alloc_dict, dict) else {},
                 notes=row.notes or "",
             )
         )

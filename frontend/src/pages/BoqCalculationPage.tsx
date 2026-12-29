@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BookOpen,
   Calculator,
+  CalendarRange,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { FormulaLibraryDrawer } from "../components/FormulaLibraryDrawer";
+import { MonthlyMatrixModal } from "../components/MonthlyMatrixModal";
 import { PrivateRateLibraryDrawer } from "../components/PrivateRateLibraryDrawer";
 import { Navbar } from "../components/Navbar";
 import { useAuth } from "../context/AuthContext";
@@ -138,6 +140,7 @@ function rowToInput(row: BOQItemRow): BOQItemInput {
     opt_quantity: row.opt_quantity ?? null,
     schedule_start_month: row.schedule_start_month ?? null,
     schedule_end_month: row.schedule_end_month ?? null,
+    monthly_allocations: { ...(row.monthly_allocations || {}) },
     notes: row.notes || "",
   };
 }
@@ -582,6 +585,8 @@ export const BoqCalculationPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [ratesOpen, setRatesOpen] = useState(false);
+  const [matrixOpen, setMatrixOpen] = useState(false);
+  const [matrixFocusIdx, setMatrixFocusIdx] = useState<number | null>(null);
   const [syncingSchedule, setSyncingSchedule] = useState(false);
 
   const showToast = (msg: string) => {
@@ -747,6 +752,25 @@ export const BoqCalculationPage: React.FC = () => {
       section_code: rate.section_code || curr.section_code,
     });
     showToast(`Applied private rate ${rate.rate_code} to ${curr.item_code}.`);
+  };
+
+  const handleCloneOptimizedScenario = async () => {
+    if (draftInputs.length === 0) return;
+    const next = draftInputs.map((row) => {
+      const ev = evaluatedByCode[row.item_code];
+      const baseQty = ev ? ev.computed_quantity : row.manual_quantity ?? 0;
+      if (row.opt_quantity != null || !row.work_package.startsWith("Prelim:") || baseQty <= 0) {
+        return row;
+      }
+      return {
+        ...row,
+        opt_quantity: Number((baseQty * 0.9).toFixed(2)),
+      };
+    });
+    setDraftInputs(next);
+    setDirty(true);
+    await runPreviewEvaluate(next, outlineParams);
+    showToast("Applied -10% Optimized quantities to unset Preliminaries rows — click Save BOQ to persist.");
   };
 
   const updateRowAt = (idx: number, patch: Partial<BOQItemInput>) => {
@@ -961,6 +985,20 @@ export const BoqCalculationPage: React.FC = () => {
                 <span>Private Rates</span>
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={draftInputs.length === 0}
+              onClick={() => {
+                setMatrixFocusIdx(null);
+                setMatrixOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-bold text-sky-200 transition disabled:opacity-50"
+              title="Open Monthly Schedule Matrix (M1..MN) editor"
+            >
+              <CalendarRange className="w-3.5 h-3.5" />
+              <span>Monthly Matrix</span>
+            </button>
 
             {canEdit && (
               <>
@@ -1922,6 +1960,29 @@ export const BoqCalculationPage: React.FC = () => {
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs tabular-nums"
                       />
                     </div>
+                    <div className="col-span-2 flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMatrixFocusIdx(selectedIndex);
+                          setMatrixOpen(true);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-[11px] font-bold"
+                      >
+                        <CalendarRange className="w-3.5 h-3.5" />
+                        Edit Monthly Grid
+                      </button>
+                      {canEdit && !costRestricted && (
+                        <button
+                          type="button"
+                          onClick={handleCloneOptimizedScenario}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-[11px] font-bold"
+                          title="Populate Optimized Qty (-10%) on unset Preliminaries rows"
+                        >
+                          Clone Opt. (-10%)
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1993,6 +2054,22 @@ export const BoqCalculationPage: React.FC = () => {
           onNotice={showToast}
         />
       )}
+
+      <MonthlyMatrixModal
+        key={`matrix-${matrixOpen}-${matrixFocusIdx ?? "all"}-${draftInputs.length}`}
+        open={matrixOpen}
+        onClose={() => setMatrixOpen(false)}
+        durationMonths={outlineParams.duration_months}
+        items={draftInputs}
+        focusIndex={matrixFocusIdx}
+        canEdit={canEdit}
+        onApply={async (updated) => {
+          setDraftInputs(updated);
+          setDirty(true);
+          await runPreviewEvaluate(updated, outlineParams);
+          showToast("Updated monthly allocations — click Save BOQ to persist.");
+        }}
+      />
 
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl bg-[#0B1B3A] text-white text-xs font-semibold shadow-2xl border border-cyan-400/30 max-w-md">

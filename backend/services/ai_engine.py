@@ -365,10 +365,13 @@ def build_suggested_prompts(project_ctx: dict[str, Any], user_role: str) -> list
     ]
     if user_role == "cm":
         prompts.append("Summarize site office logistics and monthly concrete pour targets.")
+        prompts.append("Simulasi what-if prelim jika Superstructure molor 2 bulan (kuantitas saja).")
     elif user_role == "procurement":
         prompts.append("Which long-lead MEP and façade packages require earliest PO release?")
+        prompts.append("If Superstructure delays by 2 months, simulate the T&E preliminaries impact.")
     else:
         prompts.append("Compare our preliminary $/m² cost breakdown against SharePoint benchmarks.")
+        prompts.append("Kalau durasi Superstructure molor 2 bulan, berapa tambahan biaya T&E preliminaries?")
     return prompts
 
 
@@ -805,6 +808,44 @@ def _extract_token_usage(data: Any) -> dict[str, int]:
     return out
 
 
+def _try_deterministic_boq_whatif(
+    message: str,
+    *,
+    db: Any | None,
+    current_user: Any | None,
+    project_id: str | None,
+    active_mode: str | None,
+) -> str | None:
+    if db is None or current_user is None or not project_id:
+        return None
+    from backend.models import ProjectRun
+    from backend.services.boq_whatif import (
+        format_boq_whatif_markdown,
+        parse_whatif_deltas_from_message,
+        should_attach_boq_whatif_tool,
+        simulate_boq_whatif,
+    )
+    from backend.services.rbac_sanitizer import is_cost_restricted
+
+    if not should_attach_boq_whatif_tool(message):
+        return None
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        return None
+    deltas = parse_whatif_deltas_from_message(message)
+    report = simulate_boq_whatif(
+        db,
+        proj,
+        current_user,
+        active_mode=active_mode,
+        **deltas,
+    )
+    return format_boq_whatif_markdown(
+        report,
+        cost_restricted=is_cost_restricted(current_user.role, active_mode),
+    )
+
+
 def _run_openai_compatible_tool_loop(
     post_fn: Any,
     provider_label: str,
@@ -815,15 +856,25 @@ def _run_openai_compatible_tool_loop(
     db: Any,
     current_user: Any,
     project_id: str,
+    active_mode: str | None = None,
 ) -> tuple[str, str | None, dict[str, int]]:
+    from backend.services.boq_whatif import (
+        BOQ_WHATIF_TOOL_SCHEMA,
+        dispatch_boq_whatif_tool_call,
+        should_attach_boq_whatif_tool,
+    )
     from backend.services.wbs_checker import WBS_CHECK_TOOL_SCHEMA, dispatch_wbs_tool_call
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": message},
     ]
-    initial_tools = [WBS_CHECK_TOOL_SCHEMA] if should_attach_wbs_tool(message) else None
-    data = _run_with_timeout(post_fn, timeout_s, messages, initial_tools)
+    initial_tools: list[dict[str, Any]] = []
+    if should_attach_wbs_tool(message):
+        initial_tools.append(WBS_CHECK_TOOL_SCHEMA)
+    if should_attach_boq_whatif_tool(message):
+        initial_tools.append(BOQ_WHATIF_TOOL_SCHEMA)
+    data = _run_with_timeout(post_fn, timeout_s, messages, initial_tools or None)
     usage_total = _extract_token_usage(data)
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -842,13 +893,23 @@ def _run_openai_compatible_tool_loop(
             fn_obj = tc.get("function") or {}
             fn_name = str(fn_obj.get("name") or "")
             raw_args = fn_obj.get("arguments") or "{}"
-            dispatched = dispatch_wbs_tool_call(
-                fn_name,
-                raw_args,
-                db=db,
-                current_user=current_user,
-                expected_project_id=project_id,
-            )
+            if fn_name == "simulate_boq_whatif":
+                dispatched = dispatch_boq_whatif_tool_call(
+                    fn_name,
+                    raw_args,
+                    db=db,
+                    current_user=current_user,
+                    expected_project_id=project_id,
+                    active_mode=active_mode,
+                )
+            else:
+                dispatched = dispatch_wbs_tool_call(
+                    fn_name,
+                    raw_args,
+                    db=db,
+                    current_user=current_user,
+                    expected_project_id=project_id,
+                )
             invoked_tools.append(fn_name)
             messages.append(
                 {
@@ -1072,7 +1133,14 @@ def run_ai_chat(
                         extra={"provider": candidate, "error_class": last_error_class},
                     )
             else:
-                reply = _deterministic_engineering_reply(message, sanitized_ctx, user_role)
+                whatif_md = _try_deterministic_boq_whatif(
+                    message,
+                    db=db,
+                    current_user=current_user,
+                    project_id=project_id,
+                    active_mode=active_mode,
+                )
+                reply = whatif_md or _deterministic_engineering_reply(message, sanitized_ctx, user_role)
                 latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
                 notice = (
                     f"Switched to Local Rule Engine because {', '.join(attempted_llm)} was unavailable ({last_error_class or 'Error'})."
@@ -1087,11 +1155,18 @@ def run_ai_chat(
                     fallback_used=bool(attempted_llm),
                     fallback_notice=notice,
                     model_name="deterministic-rule-engine",
-                    tool_invoked=None,
+                    tool_invoked="simulate_boq_whatif" if whatif_md else None,
                     token_usage={},
                 )
 
-        reply = _deterministic_engineering_reply(message, sanitized_ctx, user_role)
+        whatif_md = _try_deterministic_boq_whatif(
+            message,
+            db=db,
+            current_user=current_user,
+            project_id=project_id,
+            active_mode=active_mode,
+        )
+        reply = whatif_md or _deterministic_engineering_reply(message, sanitized_ctx, user_role)
         latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
         notice = (
             f"Switched to Local Rule Engine because {', '.join(attempted_llm)} was unavailable ({last_error_class or 'Error'})."
@@ -1106,7 +1181,7 @@ def run_ai_chat(
             fallback_used=bool(attempted_llm),
             fallback_notice=notice,
             model_name="deterministic-rule-engine",
-            tool_invoked=None,
+            tool_invoked="simulate_boq_whatif" if whatif_md else None,
             token_usage={},
         )
     except Exception as exc:

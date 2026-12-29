@@ -548,6 +548,7 @@ class BOQItemInput(BaseModel):
     opt_quantity: float | None = Field(default=None, ge=0.0)
     schedule_start_month: float | None = Field(default=None, ge=-6.0)
     schedule_end_month: float | None = Field(default=None, ge=-6.0)
+    monthly_allocations: dict[str, float] = Field(default_factory=dict)
     notes: str = Field(default="", max_length=1000)
 
 
@@ -576,6 +577,9 @@ class BOQItemResponse(BaseModel):
     total_cost_opt_idr: float | None = None
     schedule_start_month: float | None = None
     schedule_end_month: float | None = None
+    monthly_allocations: dict[str, float] = Field(default_factory=dict)
+    monthly_peak: float = 0.0
+    monthly_total: float = 0.0
     depends_on_codes: list[str] = Field(default_factory=list)
     parameters_used: list[str] = Field(default_factory=list)
     eval_status: Literal["OK", "ERROR", "MANUAL"]

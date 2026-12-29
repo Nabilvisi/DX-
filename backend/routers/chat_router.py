@@ -26,6 +26,7 @@ from backend.services.ai_engine import (
     _extract_openai_chat_text,
     _extract_token_usage,
     _provider_candidate_order,
+    _try_deterministic_boq_whatif,
     build_ai_chat_cache_key,
     build_citations,
     build_suggested_prompts,
@@ -44,6 +45,11 @@ from backend.services.rbac_sanitizer import (
     is_cost_restricted,
     sanitize_citations,
     sanitize_dashboard_payload,
+)
+from backend.services.boq_whatif import (
+    BOQ_WHATIF_TOOL_SCHEMA,
+    dispatch_boq_whatif_tool_call,
+    should_attach_boq_whatif_tool,
 )
 from backend.services.wbs_checker import WBS_CHECK_TOOL_SCHEMA, dispatch_wbs_tool_call
 
@@ -561,7 +567,12 @@ async def stream_project_chat_message(
 
         streamed_live_tokens = False
         if not cached_hit:
-            stream_tools = [WBS_CHECK_TOOL_SCHEMA] if should_attach_wbs_tool(clean_message) else None
+            stream_tools_list: list[dict[str, Any]] = []
+            if should_attach_wbs_tool(clean_message):
+                stream_tools_list.append(WBS_CHECK_TOOL_SCHEMA)
+            if should_attach_boq_whatif_tool(clean_message):
+                stream_tools_list.append(BOQ_WHATIF_TOOL_SCHEMA)
+            stream_tools = stream_tools_list or None
             async with get_ai_concurrency_semaphore():
                 attempted: list[str] = []
                 last_err: str | None = None
@@ -571,9 +582,18 @@ async def stream_project_chat_message(
 
                 for cand in candidates:
                     if cand == "rule_engine":
-                        final_text = _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
+                        whatif_md = _try_deterministic_boq_whatif(
+                            clean_message,
+                            db=db,
+                            current_user=current_user,
+                            project_id=project_id,
+                            active_mode=dash.active_mode,
+                        )
+                        final_text = whatif_md or _deterministic_engineering_reply(clean_message, sanitized_ctx, current_user.role)
                         provider_used = "rule_engine"
                         model_name = "deterministic-rule-engine"
+                        if whatif_md:
+                            tool_invoked = "simulate_boq_whatif"
                         fallback_used = bool(attempted)
                         if attempted:
                             fallback_notice = (
@@ -630,13 +650,23 @@ async def stream_project_chat_message(
                                 fn_obj = tc.get("function") or {}
                                 fn_name = str(fn_obj.get("name") or "")
                                 raw_args = fn_obj.get("arguments") or "{}"
-                                dispatched = dispatch_wbs_tool_call(
-                                    fn_name,
-                                    raw_args,
-                                    db=db,
-                                    current_user=current_user,
-                                    expected_project_id=project_id,
-                                )
+                                if fn_name == "simulate_boq_whatif":
+                                    dispatched = dispatch_boq_whatif_tool_call(
+                                        fn_name,
+                                        raw_args,
+                                        db=db,
+                                        current_user=current_user,
+                                        expected_project_id=project_id,
+                                        active_mode=dash.active_mode,
+                                    )
+                                else:
+                                    dispatched = dispatch_wbs_tool_call(
+                                        fn_name,
+                                        raw_args,
+                                        db=db,
+                                        current_user=current_user,
+                                        expected_project_id=project_id,
+                                    )
                                 invoked.append(fn_name)
                                 messages.append(
                                     {

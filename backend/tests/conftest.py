@@ -40,6 +40,7 @@ def _reset_v2_caches(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
     monkeypatch.setattr(settings, "OUTBOX_SYNC_FALLBACK", True)
     monkeypatch.setattr(settings, "AI_CHAT_CACHE_TTL_SECONDS", 0)
     monkeypatch.setattr(settings, "LLM_SMART_TOOL_GATING", False)
+    monkeypatch.setattr(settings, "LOCAL_BENCHMARK_XLSX_PATH", "")
     from backend.routers.chat_router import reset_chat_http_client
 
     reset_chat_http_client()

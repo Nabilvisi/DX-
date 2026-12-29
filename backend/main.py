@@ -49,6 +49,7 @@ def _ensure_boq_columns(target_engine) -> None:
             ("total_cost_opt_idr", "FLOAT NOT NULL DEFAULT 0"),
             ("schedule_start_month", "FLOAT"),
             ("schedule_end_month", "FLOAT"),
+            ("monthly_allocations_json", "TEXT NOT NULL DEFAULT '{}'"),
         ]
         for col_name, col_ddl in required_cols:
             if col_name not in bi_cols:

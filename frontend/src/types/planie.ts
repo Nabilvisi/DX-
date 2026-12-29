@@ -654,6 +654,7 @@ export interface BOQItemInput {
   opt_quantity?: number | null;
   schedule_start_month?: number | null;
   schedule_end_month?: number | null;
+  monthly_allocations?: Record<string, number>;
   notes: string;
 }
 
@@ -682,6 +683,9 @@ export interface BOQItemRow {
   total_cost_opt_idr: number | null;
   schedule_start_month: number | null;
   schedule_end_month: number | null;
+  monthly_allocations?: Record<string, number>;
+  monthly_peak?: number;
+  monthly_total?: number;
   depends_on_codes: string[];
   parameters_used: string[];
   eval_status: "OK" | "ERROR" | "MANUAL";

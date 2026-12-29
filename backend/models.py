@@ -292,6 +292,7 @@ class BOQItem(Base):
     total_cost_opt_idr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     schedule_start_month: Mapped[float | None] = mapped_column(Float, nullable=True)
     schedule_end_month: Mapped[float | None] = mapped_column(Float, nullable=True)
+    monthly_allocations_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     depends_on_codes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     eval_status: Mapped[str] = mapped_column(String(24), default="OK", nullable=False)  # OK | ERROR | MANUAL
     eval_error: Mapped[str | None] = mapped_column(Text, nullable=True)

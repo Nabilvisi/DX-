@@ -2016,6 +2016,7 @@ def update_project_boq(
                 total_cost_opt_idr=row["total_cost_opt_idr"],
                 schedule_start_month=row["schedule_start_month"],
                 schedule_end_month=row["schedule_end_month"],
+                monthly_allocations_json=json.dumps(row.get("monthly_allocations") or {}),
                 depends_on_codes_json=json.dumps(row["depends_on_codes"]),
                 eval_status=row["eval_status"],
                 eval_error=row["eval_error"],
