@@ -35,6 +35,8 @@ Panduan singkat untuk departemen QS / Estimating. **Dokumen ini tidak berisi har
 
 ## 5. Import Private Rate Library (Lokal Saja)
 
+Mata uang yang didukung: `IDR`, `USD`, `JPY`, `SGD`, `EUR` (kurs ke IDR diatur di `01_OUTLINE`, termasuk `FX EUR / IDR`).
+
 1. Siapkan file `.xlsx` rate di folder ber-ignore (mis. `tmp/internal_rates_private.xlsx`) dengan kolom sesuai template Private Rate Library.
 2. Login sebagai PM → BOQ Calculator → **Private Rate Library** → unggah file.
 3. Rate tersimpan di DB lokal (`backend/planie.db`, tidak di-track Git) dengan `source_tag` internal.

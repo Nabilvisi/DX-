@@ -665,3 +665,53 @@ def test_monthly_matrix_sheet_has_scurve_rows_and_chart(
     assert any(lbl.startswith("Cumulative %") for lbl in labels)
     assert len(ws._charts) == 1
 
+
+
+def test_eur_currency_boq_item_and_private_rate_import(
+    client: TestClient,
+    pm_headers: dict[str, str],
+) -> None:
+    project_id = _create_ready_sample_project(client, pm_headers, title="EUR Currency Test")
+    payload = {
+        "expected_boq_version": 0,
+        "outline_params": {"fx_usd_idr": 16000.0, "fx_eur_idr": 17500.0},
+        "items": [
+            {
+                "sort_order": 1,
+                "item_code": "A4-CONT",
+                "wbs_code": "A.04",
+                "work_package": "Prelim: Temp. Works",
+                "section_code": "A4",
+                "description": "Container (EUR priced)",
+                "formula_code": "PRELIM_CONTAINER_BUY_RENT",
+                "inputs": {"proc_mode": 1.0, "unit_count": 2.0, "active_months": 10.0, "buyback_ratio": 0.5},
+                "currency": "EUR",
+                "unit_rate_native": 100.0,
+            }
+        ],
+    }
+    resp = client.put(f"/api/projects/{project_id}/boq", json=payload, headers=pm_headers)
+    assert resp.status_code == 200, resp.text
+    item = resp.json()["items"][0]
+    assert item["computed_quantity"] == 20.0
+    assert item["total_cost_idr"] == 20 * 100 * 17500.0
+    assert item["total_cost_usd"] == round(20 * 100 * 17500.0 / 16000.0, 2)
+
+    xlsx = client.get(f"/api/projects/{project_id}/boq/export/excel", headers=pm_headers)
+    wb = load_workbook(io.BytesIO(xlsx.content), data_only=False)
+    ws = wb["01_OUTLINE"]
+    fx_rows = {ws.cell(row=r, column=2).value: ws.cell(row=r, column=3).value for r in range(26, 31)}
+    assert fx_rows.get("EUR") == 17500.0
+
+    csv_body = (
+        "rate_code,section_code,category,name,unit,currency,unit_rate_native\n"
+        "T-EUR-1,A4,Prelim: Temp. Works,Synthetic EUR item,unit,EUR,12.5\n"
+    )
+    imp = client.post(
+        "/api/rates/import",
+        headers=pm_headers,
+        files={"file": ("eur_rates.csv", csv_body.encode("utf-8"), "text/csv")},
+        data={"source_tag": "test_eur"},
+    )
+    assert imp.status_code == 200, imp.text
+    assert imp.json()["items"][0]["currency"] == "EUR"

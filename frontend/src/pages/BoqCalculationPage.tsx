@@ -53,7 +53,7 @@ const WORK_PACKAGES: BOQWorkPackageType[] = [
   "Prelim: Site Expenses",
 ];
 
-const CURRENCIES: BOQCurrencyType[] = ["USD", "IDR", "JPY", "SGD"];
+const CURRENCIES: BOQCurrencyType[] = ["USD", "IDR", "JPY", "SGD", "EUR"];
 
 const DEFAULT_OUTLINE_PARAMS: BOQOutlineParams = {
   reporting_currency: "USD",
@@ -82,6 +82,7 @@ const DEFAULT_OUTLINE_PARAMS: BOQOutlineParams = {
   fx_usd_idr: 16000,
   fx_jpy_idr: 105,
   fx_sgd_idr: 11900,
+  fx_eur_idr: 17500,
 };
 
 function phaseMonths(start: number, end: number): number {
@@ -156,6 +157,7 @@ function formatMoney(val: number | null | undefined, currency: "USD" | "IDR"): s
 function formatNativeRate(val: number, currency: BOQCurrencyType): string {
   if (currency === "IDR") return `Rp ${Math.round(val).toLocaleString()}`;
   if (currency === "JPY") return `¥${val.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  if (currency === "EUR") return `€${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   if (currency === "SGD") return `S$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return `$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -1138,6 +1140,7 @@ export const BoqCalculationPage: React.FC = () => {
                   { label: "FX USD / IDR", key: "fx_usd_idr" as const },
                   { label: "FX JPY / IDR", key: "fx_jpy_idr" as const },
                   { label: "FX SGD / IDR", key: "fx_sgd_idr" as const },
+                  { label: "FX EUR / IDR", key: "fx_eur_idr" as const },
                   { label: "Target Prelim (%)", key: "target_prelim_pct" as const },
                   { label: "Workers Peak", key: "workers_peak" as const },
                   ...(!costRestricted

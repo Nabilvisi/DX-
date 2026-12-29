@@ -490,6 +490,7 @@ def _default_outline_params_for_project(proj: ProjectRun) -> dict[str, Any]:
         fx_usd_idr=fx_usd_idr,
         fx_jpy_idr=105.0,
         fx_sgd_idr=11900.0,
+        fx_eur_idr=17500.0,
     ).model_dump()
 
 
@@ -557,6 +558,7 @@ def outline_params_to_eval_map(outline: dict[str, Any]) -> dict[str, float]:
         "fx_usd_idr": float(outline.get("fx_usd_idr") or 16000.0),
         "fx_jpy_idr": float(outline.get("fx_jpy_idr") or 105.0),
         "fx_sgd_idr": float(outline.get("fx_sgd_idr") or 11900.0),
+        "fx_eur_idr": float(outline.get("fx_eur_idr") or 17500.0),
     }
 
 
@@ -568,6 +570,8 @@ def _fx_to_idr(currency: str, outline: dict[str, Any]) -> float:
         return float(outline.get("fx_jpy_idr") or 105.0)
     if cur == "SGD":
         return float(outline.get("fx_sgd_idr") or 11900.0)
+    if cur == "EUR":
+        return float(outline.get("fx_eur_idr") or 17500.0)
     return float(outline.get("fx_usd_idr") or 16000.0)
 
 
@@ -1240,6 +1244,7 @@ def export_boq_excel(
         ("US Dollar", "USD", float(outline.get("fx_usd_idr") or 16000.0), "fx_usd_idr"),
         ("Japanese Yen", "JPY", float(outline.get("fx_jpy_idr") or 105.0), "fx_jpy_idr"),
         ("Singapore Dollar", "SGD", float(outline.get("fx_sgd_idr") or 11900.0), "fx_sgd_idr"),
+        ("Euro", "EUR", float(outline.get("fx_eur_idr") or 17500.0), "fx_eur_idr"),
         ("Indonesian Rupiah", "IDR", 1.0, "base"),
     ]
     for offset, (lbl, cur, rate_v, key) in enumerate(fx_entries):
@@ -1256,7 +1261,7 @@ def export_boq_excel(
         if key != "base":
             param_to_cell[key] = f"'01_OUTLINE'!$C${r}"
 
-    fx_lookup_range = "'01_OUTLINE'!$B$26:$C$29"
+    fx_lookup_range = "'01_OUTLINE'!$B$26:$C$30"
     fx_usd_cell = "'01_OUTLINE'!$C$26"
     gfa_cell = param_to_cell["gfa_sqm"]
     dur_cell = param_to_cell["duration_months"]

@@ -419,7 +419,7 @@ BOQWorkPackageType = Literal[
     "Prelim: Worker's Facility",
     "Prelim: Site Expenses",
 ]
-BOQCurrencyType = Literal["USD", "IDR", "JPY", "SGD"]
+BOQCurrencyType = Literal["USD", "IDR", "JPY", "SGD", "EUR"]
 
 
 class FormulaVariableOption(BaseModel):
@@ -465,6 +465,7 @@ class BOQOutlineParams(BaseModel):
     fx_usd_idr: float = Field(default=16000.0, gt=0.0)
     fx_jpy_idr: float = Field(default=105.0, gt=0.0)
     fx_sgd_idr: float = Field(default=11900.0, gt=0.0)
+    fx_eur_idr: float = Field(default=17500.0, gt=0.0)
 
 
 class FormulaTemplateCreate(BaseModel):

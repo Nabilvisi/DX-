@@ -53,6 +53,7 @@ ALLOWED_OUTLINE_PARAMS: frozenset[str] = frozenset(
         "fx_usd_idr",
         "fx_jpy_idr",
         "fx_sgd_idr",
+        "fx_eur_idr",
     }
 )
 

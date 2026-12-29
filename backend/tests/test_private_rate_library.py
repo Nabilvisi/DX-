@@ -155,7 +155,7 @@ def test_private_rate_templates_and_csv_xlsx_import_with_audit_redaction(
         db.close()
 
     # Invalid CSV returns 422
-    bad_csv = b"rate_code,name,currency,unit_rate_native\nBAD-1,Bad Cur,EUR,10\n"
+    bad_csv = b"rate_code,name,currency,unit_rate_native\nBAD-1,Bad Cur,ZZZ,10\n"
     imp_bad = client.post(
         "/api/rates/import",
         headers=pm_headers,

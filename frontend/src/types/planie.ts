@@ -546,7 +546,7 @@ export type BOQWorkPackageType =
   | "Prelim: Worker's Facility"
   | "Prelim: Site Expenses";
 
-export type BOQCurrencyType = "USD" | "IDR" | "JPY" | "SGD";
+export type BOQCurrencyType = "USD" | "IDR" | "JPY" | "SGD" | "EUR";
 
 export interface FormulaVariableOption {
   label: string;
@@ -591,6 +591,7 @@ export interface BOQOutlineParams {
   fx_usd_idr: number;
   fx_jpy_idr: number;
   fx_sgd_idr: number;
+  fx_eur_idr: number;
 }
 
 export interface FormulaTemplate {

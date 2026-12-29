@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from backend.models import AuditLog, PrivateRateItem, User
 from backend.security import sanitize_spreadsheet_cell
 
-ALLOWED_CURRENCIES: frozenset[str] = frozenset({"USD", "IDR", "JPY", "SGD"})
+ALLOWED_CURRENCIES: frozenset[str] = frozenset({"USD", "IDR", "JPY", "SGD", "EUR"})
 _RATE_CODE_RE = re.compile(r"^[A-Za-z0-9_.-]{2,64}$")
 MAX_IMPORT_ROWS = 2000
 
@@ -202,7 +202,7 @@ def parse_rate_upload(filename: str, raw_bytes: bytes) -> list[dict[str, Any]]:
 
         cur = str(row.get("currency") or "IDR").strip().upper()
         if cur not in ALLOWED_CURRENCIES:
-            errors.append(f"{row_label}: unsupported currency '{cur}' (allowed: USD, IDR, JPY, SGD).")
+            errors.append(f"{row_label}: unsupported currency '{cur}' (allowed: USD, IDR, JPY, SGD, EUR).")
             continue
 
         rate_raw = row.get("unit_rate_native")
@@ -403,7 +403,7 @@ def generate_rate_template_xlsx() -> bytes:
     ws_guide["A1"] = "PLANIE Private Rate Library Import Template"
     ws_guide["A1"].font = Font(name="Calibri", size=12, bold=True, color="0F2942")
     ws_guide["A3"] = "CONFIDENTIALITY NOTICE: Upload this workbook inside PLANIE (PM only). Do NOT commit filled rates to GitHub."
-    ws_guide["A4"] = "Allowed currencies: USD, IDR, JPY, SGD"
+    ws_guide["A4"] = "Allowed currencies: USD, IDR, JPY, SGD, EUR"
     ws_guide["A5"] = "tier_rules_json: optional JSON array of {max_value, rate, label} objects sorted ascending by max_value."
     ws_guide.column_dimensions["A"].width = 96
 

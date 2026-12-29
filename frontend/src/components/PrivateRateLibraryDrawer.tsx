@@ -38,11 +38,12 @@ const RATE_CATEGORIES = [
   "MEP",
 ];
 
-const CURRENCIES: BOQCurrencyType[] = ["IDR", "USD", "JPY", "SGD"];
+const CURRENCIES: BOQCurrencyType[] = ["IDR", "USD", "JPY", "SGD", "EUR"];
 
 function formatRate(val: number, cur: BOQCurrencyType): string {
   if (cur === "IDR") return `Rp ${Math.round(val).toLocaleString()}`;
   if (cur === "JPY") return `¥${Math.round(val).toLocaleString()}`;
+  if (cur === "EUR") return `€${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   if (cur === "SGD") return `S$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return `$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
