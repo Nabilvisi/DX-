@@ -32,6 +32,10 @@ def _ensure_boq_columns(target_engine) -> None:
 
     if "project_runs" in table_names:
         pr_cols = {c["name"] for c in inspector.get_columns("project_runs")}
+        if "boq_version" not in pr_cols:
+            alter_stmts.append(
+                "ALTER TABLE project_runs ADD COLUMN boq_version INTEGER NOT NULL DEFAULT 0"
+            )
         if "boq_params_json" not in pr_cols:
             alter_stmts.append(
                 "ALTER TABLE project_runs ADD COLUMN boq_params_json TEXT NOT NULL DEFAULT '{}'"
