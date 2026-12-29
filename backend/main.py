@@ -61,6 +61,18 @@ def _ensure_boq_columns(target_engine) -> None:
                     f"ALTER TABLE boq_items ADD COLUMN {col_name} {col_ddl}"
                 )
 
+    if "chat_messages" in table_names:
+        cm_cols = {c["name"] for c in inspector.get_columns("chat_messages")}
+        for col_name, col_ddl in [
+            ("model_name", "VARCHAR(120)"),
+            ("tool_invoked", "VARCHAR(80)"),
+            ("token_usage_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ]:
+            if col_name not in cm_cols:
+                alter_stmts.append(
+                    f"ALTER TABLE chat_messages ADD COLUMN {col_name} {col_ddl}"
+                )
+
     if alter_stmts:
         with target_engine.begin() as conn:
             for stmt in alter_stmts:
