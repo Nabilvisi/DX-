@@ -1,0 +1,31 @@
+{
+  "data_classification": "SYNTHETIC_ONLY",
+  "Dim_WBS_Ref": [
+    { "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-01.01", "activity_name": "Piling Works - Zone A", "uom": "m", "planned_qty": 1200, "is_active": true },
+    { "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-02.01", "activity_name": "Pile Cap Concrete", "uom": "m3", "planned_qty": 450, "is_active": true },
+    { "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-02.02", "activity_name": "Rebar Installation", "uom": "ton", "planned_qty": 85, "is_active": true }
+  ],
+  "DSR_Header": [
+    { "dsr_id": "SYNTH-PRJ-01_20270111_ZA", "project_id": "SYNTH-PRJ-01", "report_date_int": 20270111, "zone_code": "ZA", "status": "Approved", "submitted_by_email": "site.eng1@example.invalid", "submitted_at_utc": "2027-01-11T10:30:00Z", "is_late_submission": false, "revision_no": 1, "reject_reason": null, "acc_ref_id": null },
+    { "dsr_id": "SYNTH-PRJ-01_20270112_ZA", "project_id": "SYNTH-PRJ-01", "report_date_int": 20270112, "zone_code": "ZA", "status": "Approved", "submitted_by_email": "site.eng1@example.invalid", "submitted_at_utc": "2027-01-13T02:15:00Z", "is_late_submission": true, "revision_no": 1, "reject_reason": null, "acc_ref_id": null },
+    { "dsr_id": "SYNTH-PRJ-01_20270113_ZA", "project_id": "SYNTH-PRJ-01", "report_date_int": 20270113, "zone_code": "ZA", "status": "Rejected", "submitted_by_email": "site.eng1@example.invalid", "submitted_at_utc": "2027-01-13T11:00:00Z", "is_late_submission": false, "revision_no": 2, "reject_reason": "Concrete volume missing pour ticket reference", "acc_ref_id": null },
+    { "dsr_id": "SYNTH-PRJ-01_20270114_ZA", "project_id": "SYNTH-PRJ-01", "report_date_int": 20270114, "zone_code": "ZA", "status": "Submitted", "submitted_by_email": "site.eng1@example.invalid", "submitted_at_utc": "2027-01-14T10:45:00Z", "is_late_submission": false, "revision_no": 1, "reject_reason": null, "acc_ref_id": null },
+    { "dsr_id": "SYNTH-PRJ-01_20270115_ZA", "project_id": "SYNTH-PRJ-01", "report_date_int": 20270115, "zone_code": "ZA", "status": "Draft", "submitted_by_email": "site.eng1@example.invalid", "submitted_at_utc": null, "is_late_submission": false, "revision_no": 1, "reject_reason": null, "acc_ref_id": null }
+  ],
+  "DSR_Progress_Lines": [
+    { "dsr_id": "SYNTH-PRJ-01_20270111_ZA", "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-01.01", "uom": "m", "actual_qty": 48.5, "remarks": "2 bore piles completed" },
+    { "dsr_id": "SYNTH-PRJ-01_20270112_ZA", "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-01.01", "uom": "m", "actual_qty": 52.0, "remarks": "Late entry due to site power outage" },
+    { "dsr_id": "SYNTH-PRJ-01_20270113_ZA", "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-02.01", "uom": "m3", "actual_qty": 35.0, "remarks": "Rejected pending batching ticket" },
+    { "dsr_id": "SYNTH-PRJ-01_20270114_ZA", "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-02.02", "uom": "ton", "actual_qty": 6.4, "remarks": "Pile cap rebar grid" },
+    { "dsr_id": "SYNTH-PRJ-01_20270115_ZA", "project_id": "SYNTH-PRJ-01", "wbs_code": "WBS-02.02", "uom": "ton", "actual_qty": 4.2, "remarks": "Draft entry" }
+  ],
+  "DSR_Resource_Lines": [
+    { "dsr_id": "SYNTH-PRJ-01_20270111_ZA", "resource_type": "Manpower", "trade_or_equipment": "Piling Crew", "headcount_or_units": 12, "operating_hours": 8 },
+    { "dsr_id": "SYNTH-PRJ-01_20270111_ZA", "resource_type": "Equipment", "trade_or_equipment": "Bored Pile Rig", "headcount_or_units": 1, "operating_hours": 7.5 },
+    { "dsr_id": "SYNTH-PRJ-01_20270114_ZA", "resource_type": "Manpower", "trade_or_equipment": "Steel Fixer", "headcount_or_units": 16, "operating_hours": 8 }
+  ],
+  "DSR_Blockers": [
+    { "blocker_id": "BLK-001", "dsr_id": "SYNTH-PRJ-01_20270111_ZA", "wbs_code": "WBS-02.01", "description": "RFI for pile cap dowel detail pending", "severity": "High", "owner_email": "eng.lead@example.invalid", "target_close_date": "2027-01-12T17:00:00Z", "status": "Open", "acc_ref_id": null },
+    { "blocker_id": "BLK-002", "dsr_id": "SYNTH-PRJ-01_20270112_ZA", "wbs_code": "WBS-02.02", "description": "Rebar coupler delivery delayed at port", "severity": "High", "owner_email": "proc.lead@example.invalid", "target_close_date": "2027-01-13T17:00:00Z", "status": "Open", "acc_ref_id": null }
+  ]
+}

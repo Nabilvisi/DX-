@@ -20,7 +20,7 @@
 
 | # | Initiative | Problem | Department | Solution | Technology | Impact | Complexity | Priority | Timeline | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1 | Standardized WBS & Cost-Code Taxonomy | Siloed codes block cross-dept reporting | Planning, QS, Cost, IT | Canonical mapping table & governance policy | SQL, SharePoint, Power BI | Very High | Medium | P1 | 0–3 mos | Idea |
+| 1 | Standardized WBS & Cost-Code Taxonomy | Siloed codes block cross-dept reporting | Planning, QS, Cost, IT | Canonical mapping table & governance policy | SQL, SharePoint, Power BI | Very High | Medium | P1 | 0–3 mos | PoC |
 | 2 | Closed-Loop Actuals → PLANIE | Static benchmarks degrade tender accuracy | Planning, Site, QS | Closeout ETL + validated benchmark staging | Python, PostgreSQL, PLANIE v2.0 | High | Medium | P1 | 3–6 mos | Research |
 | 3 | Automated Earned Value & S-Curve | Manual weekly progress consolidation | Planning, PM | Standardized input → automated CPI/SPI | MS Project, Python, SQL, Power BI | High | Medium | P2 | 3–6 mos | Idea |
 | 4 | Schedule Logic & AI Risk Check | Hidden CPM logic flaws & slip risks | Planning | DCMA rule checker + local LLM narrative | Python, MPXJ, Ollama, MS Project | High | Low–Med | P2 | 0–3 mos | Idea |
@@ -28,7 +28,7 @@
 | 6 | Revit → BOQ Revision Diff | Missed quantity deltas across revisions | BIM, QS | Automated model export & rev-to-rev diff | Revit/Dynamo, Python, SQL, Power BI | Very High | Med–High | P2 | 6–12 mos | Idea |
 | 7 | AI Spec & Tender Risk Checker | Slow manual cross-reading of tender specs | Engineering, Tender | Citation-backed local RAG checklist | pgvector, OCR, Ollama (on-prem) | High | Medium | P2 | 3–6 mos | Research |
 | 8 | 4D/5D BIM Pilot (One Package) | Hard-to-visualize spatial clashes/progress | BIM, Construction | Link WBS & status to structural BIM elements | ACC/APS Viewer, MS Project, SQL | Med–High | High | P3 | 1–3 yrs | Idea |
-| 9 | Digital Daily Site Report (DSR) | WhatsApp/paper/Excel lag & re-entry | Site Ops, Planning | Configure ACC Forms or Power Apps DSR | ACC Build / Power Apps, Power Automate | High | Low–Med | P2 | 0–3 mos | Idea |
+| 9 | Digital Daily Site Report (DSR) | WhatsApp/paper/Excel lag & re-entry | Site Ops, Planning | Configure ACC Forms or Power Apps DSR | ACC Build / Power Apps, Power Automate | High | Low–Med | P2 | 0–3 mos | PoC |
 | 10 | QA/QC NCR & Defect Analytics | Slow closure; unseen repeat defect causes | QA/QC, Construction | Extract ACC issues to aging/root-cause BI | ACC Build, APS/CSV, Power BI, SQL | Med–High | Low–Med | P2 | 0–3 mos | Idea |
 | 11 | Digital HSE & PTW Workflow | Lagging safety metrics & paper permit lag | HSE, Site Ops | QR hazard reporting + digital PTW approvals | Power Apps / ACC, Power Automate, BI | High | Low–Med | P2 | 0–3 mos | Idea |
 | 12 | 360° Visual Progress (Buy/Pilot) | Subjective manual progress verification | Site Ops, QS | Evaluate commercial 360° capture vendor | Commercial SaaS + BIM Gridlines | Med–High | High | P3 | 1–3 yrs | Idea |

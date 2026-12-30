@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0.0",
+  "target_platform": "SharePoint Lists (M365 Standard Connector)",
+  "guardrails": {
+    "allow_lookup_columns": false,
+    "composite_dsr_id_pattern": "<project_id>_<YYYYMMDD>_<zone_code>",
+    "date_delegation_type": "Number (YYYYMMDD)"
+  },
+  "lists": {
+    "Dim_WBS_Ref": {
+      "description": "Read-only one-way sync from MS Project baseline WBS & UOM",
+      "columns": [
+        { "name": "project_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "wbs_code", "type": "Text", "indexed": true, "required": true },
+        { "name": "activity_name", "type": "Text", "indexed": false, "required": true },
+        { "name": "uom", "type": "Text", "indexed": false, "required": true },
+        { "name": "planned_qty", "type": "Number", "indexed": false, "required": true },
+        { "name": "is_active", "type": "Boolean", "indexed": true, "required": true }
+      ]
+    },
+    "DSR_Header": {
+      "description": "One record per project + date + zone",
+      "columns": [
+        { "name": "dsr_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "project_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "report_date_int", "type": "Number", "indexed": true, "required": true },
+        { "name": "zone_code", "type": "Text", "indexed": true, "required": true },
+        { "name": "status", "type": "Text", "indexed": true, "required": true, "allowed": ["Draft", "Submitted", "Approved", "Rejected"] },
+        { "name": "submitted_by_email", "type": "Text", "indexed": false, "required": true },
+        { "name": "submitted_at_utc", "type": "DateTime", "indexed": false, "required": false },
+        { "name": "is_late_submission", "type": "Boolean", "indexed": true, "required": true },
+        { "name": "revision_no", "type": "Number", "indexed": false, "required": true },
+        { "name": "reject_reason", "type": "Note", "indexed": false, "required": false },
+        { "name": "acc_ref_id", "type": "Text", "indexed": false, "required": false }
+      ]
+    },
+    "DSR_Progress_Lines": {
+      "description": "Unit-locked daily progress quantities linked by dsr_id and wbs_code",
+      "columns": [
+        { "name": "dsr_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "project_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "wbs_code", "type": "Text", "indexed": true, "required": true },
+        { "name": "uom", "type": "Text", "indexed": false, "required": true },
+        { "name": "actual_qty", "type": "Number", "indexed": false, "required": true },
+        { "name": "remarks", "type": "Note", "indexed": false, "required": false }
+      ]
+    },
+    "DSR_Resource_Lines": {
+      "description": "Daily manpower & equipment counts linked by dsr_id",
+      "columns": [
+        { "name": "dsr_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "resource_type", "type": "Text", "indexed": true, "required": true, "allowed": ["Manpower", "Equipment"] },
+        { "name": "trade_or_equipment", "type": "Text", "indexed": false, "required": true },
+        { "name": "headcount_or_units", "type": "Number", "indexed": false, "required": true },
+        { "name": "operating_hours", "type": "Number", "indexed": false, "required": false }
+      ]
+    },
+    "DSR_Blockers": {
+      "description": "Actionable site blockers with mandatory ownership and target close date",
+      "columns": [
+        { "name": "blocker_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "dsr_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "wbs_code", "type": "Text", "indexed": true, "required": false },
+        { "name": "description", "type": "Note", "indexed": false, "required": true },
+        { "name": "severity", "type": "Text", "indexed": true, "required": true, "allowed": ["Low", "Medium", "High", "Critical"] },
+        { "name": "owner_email", "type": "Text", "indexed": true, "required": true },
+        { "name": "target_close_date", "type": "DateTime", "indexed": true, "required": true },
+        { "name": "status", "type": "Text", "indexed": true, "required": true, "allowed": ["Open", "In Progress", "Closed"] },
+        { "name": "acc_ref_id", "type": "Text", "indexed": false, "required": false }
+      ]
+    }
+  }
+}
