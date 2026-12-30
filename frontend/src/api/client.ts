@@ -742,6 +742,19 @@ export const api = {
     });
   },
 
+  previewTeCalculators: (
+    projectId: string,
+    bundle: Record<string, unknown>,
+    outlineParams?: BOQOutlineParams,
+    mode?: ViewModeType
+  ) => {
+    const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    return apiFetch<Record<string, unknown>>(`/api/projects/${projectId}/boq/te-calculators/preview${qs}`, {
+      method: "POST",
+      body: JSON.stringify({ outline_params: outlineParams ?? null, bundle }),
+    });
+  },
+
   listPrivateRates: (params?: { category?: string; section_code?: string; search?: string }) => {
     const qs = new URLSearchParams();
     if (params?.category) qs.set("category", params.category);

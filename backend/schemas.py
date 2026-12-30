@@ -440,6 +440,9 @@ class FormulaVariableSchema(BaseModel):
 
 class BOQOutlineParams(BaseModel):
     reporting_currency: Literal["USD", "IDR"] = "USD"
+    tender_type: Literal["build_only", "design_and_build", "other"] = "build_only"
+    budget_category: Literal["minimum", "maximum", "average"] = "minimum"
+    power_supply_option: Literal["pln", "genset"] = "pln"
     gfa_sqm: float = Field(default=25000.0, ge=0.0)
     site_area_sqm: float = Field(default=8000.0, ge=0.0)
     footprint_sqm: float = Field(default=5000.0, ge=0.0)
@@ -459,6 +462,10 @@ class BOQOutlineParams(BaseModel):
     workers_avg: float = Field(default=150.0, ge=0.0)
     workers_peak: float = Field(default=350.0, ge=0.0)
     facility_capacity_workers: float = Field(default=250.0, ge=0.0)
+    concrete_index_m3_per_m2: float = Field(default=0.25, ge=0.0, le=2.0)
+    rebar_kg_per_m3: float = Field(default=160.0, ge=0.0, le=500.0)
+    facility_tfa_sqm_per_worker: float = Field(default=2.0, ge=0.0, le=20.0)
+    facility_lt_offset_sqm: float = Field(default=100.0, ge=0.0, le=5000.0)
     target_prelim_pct: float = Field(default=12.0, ge=0.0, le=100.0)
     project_value_idr: float = Field(default=0.0, ge=0.0)
     budget_factor: float = Field(default=1.0, ge=0.1, le=3.0)
@@ -634,6 +641,23 @@ class UpdateProjectBOQRequest(BaseModel):
 class EvaluateBOQPreviewRequest(BaseModel):
     items: list[BOQItemInput] = Field(..., max_length=1000)
     outline_params: BOQOutlineParams | None = None
+
+
+class TECalculatorsPreviewRequest(BaseModel):
+    outline_params: BOQOutlineParams | None = None
+    bundle: dict[str, Any] = Field(default_factory=dict)
+
+
+class TECalculatorsPreviewResponse(BaseModel):
+    outline_params: BOQOutlineParams
+    cost_restricted: bool
+    scaffold: dict[str, Any] | None = None
+    power: dict[str, Any] | None = None
+    water: dict[str, Any] | None = None
+    machinery: dict[str, Any] | None = None
+    staff: dict[str, Any] | None = None
+    it_expense: dict[str, Any] | None = None
+    emitted_items: list[BOQItemInput] = Field(default_factory=list)
 
 
 class PrivateRateTierRule(BaseModel):

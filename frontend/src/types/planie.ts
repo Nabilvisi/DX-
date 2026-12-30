@@ -566,6 +566,9 @@ export interface FormulaVariableSchema {
 
 export interface BOQOutlineParams {
   reporting_currency: "USD" | "IDR";
+  tender_type?: "build_only" | "design_and_build" | "other";
+  budget_category?: "minimum" | "maximum" | "average";
+  power_supply_option?: "pln" | "genset";
   gfa_sqm: number;
   site_area_sqm: number;
   footprint_sqm: number;
@@ -585,6 +588,10 @@ export interface BOQOutlineParams {
   workers_avg: number;
   workers_peak: number;
   facility_capacity_workers: number;
+  concrete_index_m3_per_m2?: number;
+  rebar_kg_per_m3?: number;
+  facility_tfa_sqm_per_worker?: number;
+  facility_lt_offset_sqm?: number;
   target_prelim_pct: number;
   project_value_idr: number;
   budget_factor: number;

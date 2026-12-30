@@ -48,6 +48,7 @@ from backend.models import (
 )
 from backend.schemas import (
     AssumptionsModel,
+    BOQOutlineParams,
     BOQSummaryResponse,
     EvaluateBOQPreviewRequest,
     ExportOnePagerPdfRequest,
@@ -64,10 +65,13 @@ from backend.schemas import (
     ReviewRecordResponse,
     ReviewSignOffRequest,
     RoleType,
+    TECalculatorsPreviewRequest,
+    TECalculatorsPreviewResponse,
     UpdateProjectBOQRequest,
     UpdateProjectTasksRequest,
     ViewModeType,
 )
+from backend.services.te_calculators import evaluate_te_calculator_bundle
 from backend.security import validate_upload
 from backend.services.ai_engine import _strip_sensitive_recursive
 from backend.services.boq_engine import (
@@ -2052,6 +2056,59 @@ def update_project_boq(
     return BOQSummaryResponse(**sanitized)
 
 
+def _strip_cost_fields(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: None
+            if (k.endswith("_idr") or k.endswith("_usd") or k == "unit_rate_native")
+            else _strip_cost_fields(v)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_strip_cost_fields(v) for v in obj]
+    return obj
+
+
+@router.post("/{project_id}/boq/te-calculators/preview", response_model=TECalculatorsPreviewResponse)
+def preview_project_te_calculators(
+    project_id: str,
+    payload: TECalculatorsPreviewRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> TECalculatorsPreviewResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    _, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    outline_params = resolve_project_outline_params(proj, payload.outline_params)
+    res = evaluate_te_calculator_bundle(payload.bundle, outline_params)
+
+    emitted = res["emitted_items"]
+    if cost_restricted:
+        for key in ("scaffold", "power", "water", "machinery", "staff", "it_expense"):
+            if res.get(key) is not None:
+                res[key] = _strip_cost_fields(res[key])
+        emitted = [
+            {**it, "unit_rate_native": None, "unit_rate_usd": 0.0}
+            for it in emitted
+        ]
+
+    return TECalculatorsPreviewResponse(
+        outline_params=BOQOutlineParams(**outline_params),
+        cost_restricted=cost_restricted,
+        scaffold=res["scaffold"],
+        power=res["power"],
+        water=res["water"],
+        machinery=res["machinery"],
+        staff=res["staff"],
+        it_expense=res["it_expense"],
+        emitted_items=emitted,
+    )
+
+
 @router.get("/{project_id}/boq/export/excel")
 def export_project_boq_excel(
     project_id: str,
@@ -2155,5 +2212,58 @@ def sync_project_boq_schedule(
     )
     sanitized = sanitize_boq_payload(summary, role=pm_user.role, active_mode=active_mode)
     return BOQSummaryResponse(**sanitized)
+
+
+def _strip_cost_fields(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: None
+            if (k.endswith("_idr") or k.endswith("_usd") or k == "unit_rate_native")
+            else _strip_cost_fields(v)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_strip_cost_fields(v) for v in obj]
+    return obj
+
+
+@router.post("/{project_id}/boq/te-calculators/preview", response_model=TECalculatorsPreviewResponse)
+def preview_project_te_calculators(
+    project_id: str,
+    payload: TECalculatorsPreviewRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    mode: Annotated[ViewModeType | None, Query()] = None,
+) -> TECalculatorsPreviewResponse:
+    proj = db.query(ProjectRun).filter(ProjectRun.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project estimation run not found.")
+    ensure_project_access(db, proj, current_user)
+
+    _, cost_restricted = _resolve_boq_mode(proj, current_user, mode)
+    outline_params = resolve_project_outline_params(proj, payload.outline_params)
+    res = evaluate_te_calculator_bundle(payload.bundle, outline_params)
+
+    emitted = res["emitted_items"]
+    if cost_restricted:
+        for key in ("scaffold", "power", "water", "machinery", "staff", "it_expense"):
+            if res.get(key) is not None:
+                res[key] = _strip_cost_fields(res[key])
+        emitted = [
+            {**it, "unit_rate_native": None, "unit_rate_usd": 0.0}
+            for it in emitted
+        ]
+
+    return TECalculatorsPreviewResponse(
+        outline_params=BOQOutlineParams(**outline_params),
+        cost_restricted=cost_restricted,
+        scaffold=res["scaffold"],
+        power=res["power"],
+        water=res["water"],
+        machinery=res["machinery"],
+        staff=res["staff"],
+        it_expense=res["it_expense"],
+        emitted_items=emitted,
+    )
 
 

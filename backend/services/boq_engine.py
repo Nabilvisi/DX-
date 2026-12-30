@@ -388,6 +388,214 @@ DEFAULT_FORMULA_TEMPLATES: list[dict[str, Any]] = [
         "output_unit": "man.month",
         "rounding_mode": "round_2",
     },
+    # --- Extended T&E Parity Scalar Templates ---
+    {
+        "code": "PRELIM_CONCRETE_OUTLINE_INDEX",
+        "name": "Concrete Volume Index (from 01_OUTLINE Profile)",
+        "description": "Derives concrete volume (m3) using 01_OUTLINE GFA and concrete_index_m3_per_m2 rounded up to nearest 100.",
+        "category": "Prelim: Temp. Works",
+        "calc_type": "quantity",
+        "expression": 'roundup(param("gfa_sqm") * param("concrete_index_m3_per_m2"), -2)',
+        "variables_schema": [],
+        "output_unit": "m3",
+        "rounding_mode": "roundup_neg2",
+    },
+    {
+        "code": "PRELIM_REBAR_OUTLINE_INDEX",
+        "name": "Rebar Tonnage Index (from 01_OUTLINE Profile)",
+        "description": "Derives reinforcement tonnage (ton) from concrete volume and 01_OUTLINE rebar_kg_per_m3 rounded up to nearest 10.",
+        "category": "Prelim: Temp. Works",
+        "calc_type": "quantity",
+        "expression": 'roundup((concrete_m3 * param("rebar_kg_per_m3")) / 1000, -1)',
+        "variables_schema": [
+            {"name": "concrete_m3", "label": "Concrete Volume", "unit": "m3", "default": 1000.0, "min": 0.0, "required": True},
+        ],
+        "output_unit": "ton",
+        "rounding_mode": "roundup_neg1",
+    },
+    {
+        "code": "PRELIM_MATERIAL_TESTS_EXACT",
+        "name": "Material Testing Samples (Lot-Multiplier Exact)",
+        "description": "Computes test pieces using ROUNDUP((volume / lot_interval) * tests_per_lot, 0) * samples_per_test.",
+        "category": "Prelim: Temp. Works",
+        "calc_type": "quantity",
+        "expression": "if_else(included_in_direct == 1, 0, roundup((volume_qty / lot_interval) * tests_per_lot, 0) * samples_per_test)",
+        "variables_schema": [
+            {
+                "name": "included_in_direct",
+                "label": "Scope Allocation",
+                "unit": "",
+                "default": 0.0,
+                "required": True,
+                "options": [
+                    {"label": "Prelim Scope", "value": 0.0},
+                    {"label": "Included in Direct Cost", "value": 1.0},
+                ],
+            },
+            {"name": "volume_qty", "label": "Material Volume / Weight", "unit": "qty", "default": 500.0, "min": 0.0, "required": True},
+            {"name": "lot_interval", "label": "Lot Interval", "unit": "qty/lot", "default": 50.0, "min": 0.1, "required": True},
+            {"name": "tests_per_lot", "label": "Tests per Lot", "unit": "test/lot", "default": 4.0, "min": 0.1, "required": True},
+            {"name": "samples_per_test", "label": "Samples per Test", "unit": "pcs", "default": 1.0, "min": 1.0, "required": True},
+        ],
+        "output_unit": "pcs",
+        "rounding_mode": "roundup_0",
+    },
+    {
+        "code": "PRELIM_WORKERS_FACILITY_TFA_SQM",
+        "name": "Worker's Facility Total Floor Area (TFA)",
+        "description": "Calculates bedeng floor area (m2 TFA) from 01_OUTLINE facility capacity and TFA m2/worker.",
+        "category": "Prelim: Worker's Facility",
+        "calc_type": "quantity",
+        "expression": 'roundup(param("facility_capacity_workers") * param("facility_tfa_sqm_per_worker"), 0)',
+        "variables_schema": [],
+        "output_unit": "m2",
+        "rounding_mode": "roundup_0",
+    },
+    {
+        "code": "PRELIM_WORKERS_FACILITY_LAND_SQM",
+        "name": "Worker's Facility Land Area (LT)",
+        "description": "Calculates bedeng land footprint (m2 LT) as half of 2-story TFA plus common/ablution offset.",
+        "category": "Prelim: Worker's Facility",
+        "calc_type": "quantity",
+        "expression": 'roundup((param("facility_capacity_workers") * param("facility_tfa_sqm_per_worker")) / 2 + param("facility_lt_offset_sqm"), 0)',
+        "variables_schema": [],
+        "output_unit": "m2",
+        "rounding_mode": "roundup_0",
+    },
+    {
+        "code": "PRELIM_PPE_SCALED",
+        "name": "PPE / Safety Consumables (Headcount Scaled)",
+        "description": "Scales PPE quantity from staff or worker headcount using ratio and fixed guest/spare buffer.",
+        "category": "Prelim: Temp. Works",
+        "calc_type": "quantity",
+        "expression": "roundup(base_headcount * ratio + buffer_qty, 0)",
+        "variables_schema": [
+            {"name": "base_headcount", "label": "Staff / Worker Headcount", "unit": "persons", "default": 30.0, "min": 0.0, "required": True},
+            {"name": "ratio", "label": "Provision Ratio", "unit": "factor", "default": 1.0, "min": 0.0, "required": True},
+            {"name": "buffer_qty", "label": "Guest / Spare Buffer", "unit": "pcs", "default": 0.0, "min": 0.0, "required": False},
+        ],
+        "output_unit": "pcs",
+        "rounding_mode": "roundup_0",
+    },
+    {
+        "code": "PRELIM_MAINT_DISMANTLE_PCT",
+        "name": "Maintenance / Dismantle Allowance (% of Subtotal)",
+        "description": "Calculates percentage maintenance or dismantle cost from a referenced temporary building subtotal.",
+        "category": "Prelim: Temp. Works",
+        "calc_type": "cost",
+        "expression": "iferror(subtotal_cost * (allowance_pct / 100), 0)",
+        "variables_schema": [
+            {"name": "subtotal_cost", "label": "Base Building Cost", "unit": "native", "default": 0.0, "min": 0.0, "required": True},
+            {"name": "allowance_pct", "label": "Allowance %", "unit": "%", "default": 3.0, "min": 0.0, "max": 50.0, "required": True},
+        ],
+        "output_unit": "LS",
+        "rounding_mode": "round_0",
+    },
+    {
+        "code": "PRELIM_PANEL_SIZING_GFA",
+        "name": "GFA-Tiered Electrical Panel / Lighting Allowance",
+        "description": "Selects unit cost tier based on 01_OUTLINE GFA brackets (<=5k, <=10k, <=20k, >20k m2) times unit count.",
+        "category": "Prelim: Temp. Works",
+        "calc_type": "cost",
+        "expression": 'unit_count * if_else(param("gfa_sqm") <= 0, 0, if_else(param("gfa_sqm") <= 5000, tier_s_cost, if_else(param("gfa_sqm") <= 10000, tier_m_cost, if_else(param("gfa_sqm") <= 20000, tier_l_cost, tier_xl_cost))))',
+        "variables_schema": [
+            {"name": "unit_count", "label": "Unit Count", "unit": "unit", "default": 1.0, "min": 0.0, "required": True},
+            {"name": "tier_s_cost", "label": "Cost <= 5,000 m2", "unit": "native", "default": 0.0, "min": 0.0, "required": True},
+            {"name": "tier_m_cost", "label": "Cost <= 10,000 m2", "unit": "native", "default": 0.0, "min": 0.0, "required": True},
+            {"name": "tier_l_cost", "label": "Cost <= 20,000 m2", "unit": "native", "default": 0.0, "min": 0.0, "required": True},
+            {"name": "tier_xl_cost", "label": "Cost > 20,000 m2", "unit": "native", "default": 0.0, "min": 0.0, "required": True},
+        ],
+        "output_unit": "LS",
+        "rounding_mode": "round_0",
+    },
+    {
+        "code": "PRELIM_STAFF_HOUSING",
+        "name": "Local Staff Housing (Houses x Duration Years)",
+        "description": "Computes house-year units from staff headcount, persons per house, and project duration in years.",
+        "category": "Prelim: Site Expenses",
+        "calc_type": "quantity",
+        "expression": 'if_else(persons_per_house <= 0, 0, roundup(staff_headcount / persons_per_house, 0) * (param("duration_months") / 12))',
+        "variables_schema": [
+            {"name": "staff_headcount", "label": "Local Staff Headcount", "unit": "persons", "default": 20.0, "min": 0.0, "required": True},
+            {"name": "persons_per_house", "label": "Persons per House", "unit": "persons/house", "default": 10.0, "min": 1.0, "required": True},
+        ],
+        "output_unit": "houses/yr",
+        "rounding_mode": "round_2",
+    },
+    {
+        "code": "PRELIM_ACC_BUILD_FEE",
+        "name": "Contract-Value Threshold Software Subscription",
+        "description": "Applies monthly software subscription across duration when 01_OUTLINE project value exceeds threshold.",
+        "category": "Prelim: Site Expenses",
+        "calc_type": "quantity",
+        "expression": 'if_else(param("project_value_idr") > threshold_idr, roundup(param("duration_months"), 0), 0)',
+        "variables_schema": [
+            {"name": "threshold_idr", "label": "Project Value Threshold (IDR)", "unit": "IDR", "default": 100000000000.0, "min": 0.0, "required": True},
+        ],
+        "output_unit": "month",
+        "rounding_mode": "roundup_0",
+    },
+    {
+        "code": "PRELIM_REPAIR_ALLOWANCE",
+        "name": "Existing / Public Facility Repair Allowance (Cost)",
+        "description": "Computes repair reserve from assumed damage index, percentage share, GFA, and Contract Value.",
+        "category": "Prelim: Site Expenses",
+        "calc_type": "cost",
+        "expression": 'assumed_damage_rate * (damage_pct / 100) * param("gfa_sqm") * param("project_value_idr")',
+        "variables_schema": [
+            {"name": "assumed_damage_rate", "label": "Assumed Damage Factor", "unit": "1/m2", "default": 0.00003, "min": 0.0, "required": True},
+            {"name": "damage_pct", "label": "Facility Share (%)", "unit": "%", "default": 1.0, "min": 0.0, "max": 100.0, "required": True},
+        ],
+        "output_unit": "LS",
+        "rounding_mode": "round_0",
+    },
+    {
+        "code": "PRELIM_BOND_COMMISSION",
+        "name": "Bank Bond / Insurance Commission Fee (Cost)",
+        "description": "Computes bond commission cost from 01_OUTLINE Contract Value, bond coverage %, and bank commission %.",
+        "category": "Prelim: Site Expenses",
+        "calc_type": "cost",
+        "expression": 'if_else(included_in_direct == 1, 0, param("project_value_idr") * (bond_cover_pct / 100) * (commission_pct / 100))',
+        "variables_schema": [
+            {
+                "name": "included_in_direct",
+                "label": "Scope Allocation",
+                "unit": "",
+                "default": 0.0,
+                "required": True,
+                "options": [
+                    {"label": "Prelim Scope", "value": 0.0},
+                    {"label": "Included in Direct Cost", "value": 1.0},
+                ],
+            },
+            {"name": "bond_cover_pct", "label": "Bond Coverage (%)", "unit": "%", "default": 10.0, "min": 0.0, "max": 100.0, "required": True},
+            {"name": "commission_pct", "label": "Commission / Fee (%)", "unit": "%", "default": 0.25, "min": 0.0, "max": 10.0, "required": True},
+        ],
+        "output_unit": "LS",
+        "rounding_mode": "round_0",
+    },
+    {
+        "code": "PRELIM_LEGAL_NOTARY_TIERED",
+        "name": "Tiered Contract Legal / Notary Fee (Cost)",
+        "description": "Computes progressive 5-bracket notary fee based on 01_OUTLINE Contract Value.",
+        "category": "Prelim: Site Expenses",
+        "calc_type": "cost",
+        "expression": 'if_else(param("project_value_idr") > 0, tier1_cap * tier1_rate, 0) + if_else(param("project_value_idr") >= 100000000, tier2_span * tier2_rate, 0) + if_else(param("project_value_idr") >= 500000000, tier3_span * tier3_rate, 0) + if_else(param("project_value_idr") >= 1000000000, tier4_span * tier4_rate, 0) + if_else(param("project_value_idr") >= 5000000000, tier5_span * tier5_rate, 0)',
+        "variables_schema": [
+            {"name": "tier1_cap", "label": "Tier 1 Base (<=100M)", "unit": "IDR", "default": 100000000.0, "min": 0.0, "required": True},
+            {"name": "tier1_rate", "label": "Tier 1 Rate", "unit": "dec", "default": 0.0024, "min": 0.0, "required": True},
+            {"name": "tier2_span", "label": "Tier 2 Span (100M-500M)", "unit": "IDR", "default": 400000000.0, "min": 0.0, "required": True},
+            {"name": "tier2_rate", "label": "Tier 2 Rate", "unit": "dec", "default": 0.0019, "min": 0.0, "required": True},
+            {"name": "tier3_span", "label": "Tier 3 Span (500M-1B)", "unit": "IDR", "default": 500000000.0, "min": 0.0, "required": True},
+            {"name": "tier3_rate", "label": "Tier 3 Rate", "unit": "dec", "default": 0.0015, "min": 0.0, "required": True},
+            {"name": "tier4_span", "label": "Tier 4 Span (1B-5B)", "unit": "IDR", "default": 4000000000.0, "min": 0.0, "required": True},
+            {"name": "tier4_rate", "label": "Tier 4 Rate", "unit": "dec", "default": 0.0012, "min": 0.0, "required": True},
+            {"name": "tier5_span", "label": "Tier 5 Span (>5B)", "unit": "IDR", "default": 40000000000.0, "min": 0.0, "required": True},
+            {"name": "tier5_rate", "label": "Tier 5 Rate", "unit": "dec", "default": 0.001, "min": 0.0, "required": True},
+        ],
+        "output_unit": "LS",
+        "rounding_mode": "round_0",
+    },
 ]
 
 _COST_FORMULA_CODES = {
@@ -484,6 +692,10 @@ def _default_outline_params_for_project(proj: ProjectRun) -> dict[str, Any]:
         workers_avg=150.0,
         workers_peak=350.0,
         facility_capacity_workers=250.0,
+        concrete_index_m3_per_m2=0.25,
+        rebar_kg_per_m3=160.0,
+        facility_tfa_sqm_per_worker=2.0,
+        facility_lt_offset_sqm=100.0,
         target_prelim_pct=12.0,
         project_value_idr=project_value_idr,
         budget_factor=1.0,
@@ -552,6 +764,10 @@ def outline_params_to_eval_map(outline: dict[str, Any]) -> dict[str, float]:
         "workers_avg": float(outline.get("workers_avg") or 0.0),
         "workers_peak": float(outline.get("workers_peak") or 0.0),
         "facility_capacity_workers": float(outline.get("facility_capacity_workers") or 0.0),
+        "concrete_index_m3_per_m2": float(outline.get("concrete_index_m3_per_m2") or 0.25),
+        "rebar_kg_per_m3": float(outline.get("rebar_kg_per_m3") or 160.0),
+        "facility_tfa_sqm_per_worker": float(outline.get("facility_tfa_sqm_per_worker") or 2.0),
+        "facility_lt_offset_sqm": float(outline.get("facility_lt_offset_sqm") or 100.0),
         "target_prelim_pct": float(outline.get("target_prelim_pct") or 0.0),
         "project_value_idr": float(outline.get("project_value_idr") or 0.0),
         "budget_factor": float(outline.get("budget_factor") or 1.0),
@@ -1198,7 +1414,7 @@ def export_boq_excel(
         ws_out.cell(row=r, column=4, value=unit_lbl).border = border
         param_to_cell[key] = f"'01_OUTLINE'!$C${r}"
 
-    # Phase Schedule Windows (rows 18..23)
+    # Phase Schedule Windows (rows 18..23 — fixed rows for backward compatibility)
     phase_hdr_row = 18
     for c_i, h in enumerate(["Phase", "Key", "Start Month", "End Month", "Duration (Mths)"], start=1):
         cell = ws_out.cell(row=phase_hdr_row, column=c_i, value=h)
@@ -1232,7 +1448,7 @@ def export_boq_excel(
         dc.number_format = "0.0"
         param_to_cell[pkey] = f"'01_OUTLINE'!$E${r}"
 
-    # FX Rate Lookup Table (rows 25..29) for VLOOKUP
+    # FX Rate Lookup Table (rows 25..30 — fixed rows for VLOOKUP and tests)
     fx_hdr_row = 25
     for c_i, h in enumerate(["FX Lookup Table", "Currency", "IDR per 1 Unit", "Note"], start=1):
         cell = ws_out.cell(row=fx_hdr_row, column=c_i, value=h)
@@ -1263,6 +1479,36 @@ def export_boq_excel(
 
     fx_lookup_range = "'01_OUTLINE'!$B$26:$C$30"
     fx_usd_cell = "'01_OUTLINE'!$C$26"
+
+    # Extended T&E Rules & Profile Table (rows 32..39)
+    prof_hdr_row = 32
+    for c_i, h in enumerate(["T&E Profile / Rule", "Key", "Value", "Unit"], start=1):
+        cell = ws_out.cell(row=prof_hdr_row, column=c_i, value=h)
+        cell.fill = navy
+        cell.font = header_font
+        cell.border = border
+
+    profile_rows = [
+        ("Concrete Index", "concrete_index_m3_per_m2", float(outline.get("concrete_index_m3_per_m2") or 0.25), "m3/m2", "0.00"),
+        ("Rebar Ratio", "rebar_kg_per_m3", float(outline.get("rebar_kg_per_m3") or 160.0), "kg/m3", "#,##0"),
+        ("Bedeng TFA / Worker", "facility_tfa_sqm_per_worker", float(outline.get("facility_tfa_sqm_per_worker") or 2.0), "m2/worker", "0.0"),
+        ("Bedeng LT Offset", "facility_lt_offset_sqm", float(outline.get("facility_lt_offset_sqm") or 100.0), "m2", "#,##0"),
+        ("Tender Type", "tender_type", str(outline.get("tender_type") or "build_only"), "mode", None),
+        ("Budget Category", "budget_category", str(outline.get("budget_category") or "minimum"), "mode", None),
+        ("Power Supply Option", "power_supply_option", str(outline.get("power_supply_option") or "pln"), "mode", None),
+    ]
+    for offset, (label, key, val, unit_lbl, num_fmt) in enumerate(profile_rows):
+        r = prof_hdr_row + 1 + offset
+        ws_out.cell(row=r, column=1, value=label).border = border
+        ws_out.cell(row=r, column=2, value=key).border = border
+        vc = ws_out.cell(row=r, column=3, value=val)
+        vc.fill = orange_select if num_fmt is None else yellow_input
+        vc.font = body_font
+        vc.border = border
+        if num_fmt:
+            vc.number_format = num_fmt
+            param_to_cell[key] = f"'01_OUTLINE'!$C${r}"
+        ws_out.cell(row=r, column=4, value=unit_lbl).border = border
     gfa_cell = param_to_cell["gfa_sqm"]
     dur_cell = param_to_cell["duration_months"]
     target_pct_cell = param_to_cell["target_prelim_pct"]
@@ -1613,6 +1859,89 @@ def export_boq_excel(
             cd_usd.number_format = "$#,##0.00"
             cd_usd.fill = accent
             cd_usd.border = border
+
+    # Active 01_OUTLINE Rules & T&E Section Breakdown (A-1..A-17, C-1..C-7, B-1..B-10)
+    rule_row = grand_row + 5 if (not cost_restricted and proj_val_cell) else prelim_tot_row + 3
+    ws_exec.cell(row=rule_row, column=1, value="ACTIVE RULES & SECTION BREAKDOWN").font = bold_font
+    rule_rows = [
+        ("Tender Type", str(outline.get("tender_type") or "build_only")),
+        ("Budget Category", str(outline.get("budget_category") or "minimum")),
+        ("Power Supply Option", f"{str(outline.get('power_supply_option') or 'pln').upper()} (Opt 1=PLN / Opt 2=Genset)"),
+    ]
+    for off, (rlbl, rval) in enumerate(rule_rows, start=1):
+        rr = rule_row + off
+        ws_exec.cell(row=rr, column=2, value=rlbl).border = border
+        rc = ws_exec.cell(row=rr, column=3, value=rval)
+        rc.fill = orange_select
+        rc.border = border
+
+    sec_hdr_row = rule_row + len(rule_rows) + 2
+    sec_headers = ["Section", "T&E Section Name", "Work Package", "Items"]
+    if not cost_restricted:
+        sec_headers.extend(["Primary (IDR)", "Primary (USD)", "Optimized (IDR)", "Optimized (USD)"])
+    for c_i, h in enumerate(sec_headers, start=1):
+        cell = ws_exec.cell(row=sec_hdr_row, column=c_i, value=h)
+        cell.fill = navy
+        cell.font = header_font
+        cell.border = border
+
+    te_sections = [
+        ("A-1", "Survey & Marking", "Prelim: Temp. Works"),
+        ("A-2", "Examination & Study (Material Tests)", "Prelim: Temp. Works"),
+        ("A-3", "Temporary Fence & Gates", "Prelim: Temp. Works"),
+        ("A-4", "Temporary Building & Containers", "Prelim: Temp. Works"),
+        ("A-5", "Temporary Access & Yard", "Prelim: Temp. Works"),
+        ("A-6", "Scaffolding (Fix & Mobile)", "Prelim: Temp. Works"),
+        ("A-7", "Machinery & Cranes", "Prelim: Temp. Works"),
+        ("A-8", "Consumable Tools & PPE", "Prelim: Temp. Works"),
+        ("A-9", "Power Supply & Fuel", "Prelim: Temp. Works"),
+        ("A-10", "Water Supply & Plumbing", "Prelim: Temp. Works"),
+        ("A-11", "Curing", "Prelim: Temp. Works"),
+        ("A-12", "Cleaning", "Prelim: Temp. Works"),
+        ("A-13", "Temporary Transportation", "Prelim: Temp. Works"),
+        ("A-14", "Sewage & Drainage", "Prelim: Temp. Works"),
+        ("A-15", "Drawing & As-Built Documents", "Prelim: Temp. Works"),
+        ("A-16", "Miscellaneous Temporary Works", "Prelim: Temp. Works"),
+        ("A-17", "Temp. Support for Construction Method", "Prelim: Temp. Works"),
+        ("C-1", "Bedeng Land Rent", "Prelim: Worker's Facility"),
+        ("C-2", "Bedeng Fence", "Prelim: Worker's Facility"),
+        ("C-3", "Worker Temporary Building", "Prelim: Worker's Facility"),
+        ("C-4", "Worker Transportation", "Prelim: Worker's Facility"),
+        ("C-5", "Worker Consumable Tools / PPE", "Prelim: Worker's Facility"),
+        ("C-6", "Worker Facility Cleaning", "Prelim: Worker's Facility"),
+        ("C-7", "Worker Facility Sewage & Drainage", "Prelim: Worker's Facility"),
+        ("B-1", "Salaries, Allowances, Daily Worker & Expat", "Prelim: Site Expenses"),
+        ("B-2", "Land House & Rent", "Prelim: Site Expenses"),
+        ("B-3", "IT Expenses", "Prelim: Site Expenses"),
+        ("B-4", "Stationery Expenses", "Prelim: Site Expenses"),
+        ("B-5", "Safety & Labour Control", "Prelim: Site Expenses"),
+        ("B-6", "Repair Expenses", "Prelim: Site Expenses"),
+        ("B-7", "Insurance & Bond Expenses", "Prelim: Site Expenses"),
+        ("B-8", "Legal & Welfare Expenses", "Prelim: Site Expenses"),
+        ("B-9", "Security", "Prelim: Site Expenses"),
+        ("B-10", "Meeting Expenses & Miscellaneous", "Prelim: Site Expenses"),
+    ]
+    sec_range = f"'BOQ Calculation'!$G${first_data_row}:$G${last_data_row}"
+    for off, (sc_code, sc_lbl, sc_wp) in enumerate(te_sections):
+        r = sec_hdr_row + 1 + off
+        ws_exec.cell(row=r, column=1, value=sc_code).border = border
+        ws_exec.cell(row=r, column=2, value=sc_lbl).border = border
+        ws_exec.cell(row=r, column=3, value=sc_wp).border = border
+        ws_exec.cell(row=r, column=4, value=f"=COUNTIF({sec_range},A{r})" if items else 0).border = border
+        if not cost_restricted and cost_idr_l and cost_usd_l and opt_idr_l and opt_usd_l:
+            for c_i, src_l, fmt in [
+                (5, cost_idr_l, "#,##0"),
+                (6, cost_usd_l, "$#,##0.00"),
+                (7, opt_idr_l, "#,##0"),
+                (8, opt_usd_l, "$#,##0.00"),
+            ]:
+                fc = ws_exec.cell(
+                    row=r,
+                    column=c_i,
+                    value=f"=SUMIF({sec_range},A{r},'BOQ Calculation'!${src_l}${first_data_row}:${src_l}${last_data_row})" if items else 0,
+                )
+                fc.border = border
+                fc.number_format = fmt
 
     for col_i, w in [(1, 8), (2, 34), (3, 24), (4, 10), (5, 20), (6, 18), (7, 20), (8, 18)]:
         ws_exec.column_dimensions[get_column_letter(col_i)].width = w

@@ -57,6 +57,9 @@ const CURRENCIES: BOQCurrencyType[] = ["USD", "IDR", "JPY", "SGD", "EUR"];
 
 const DEFAULT_OUTLINE_PARAMS: BOQOutlineParams = {
   reporting_currency: "USD",
+  tender_type: "build_only",
+  budget_category: "minimum",
+  power_supply_option: "pln",
   gfa_sqm: 25000,
   site_area_sqm: 8000,
   footprint_sqm: 5000,
@@ -76,6 +79,10 @@ const DEFAULT_OUTLINE_PARAMS: BOQOutlineParams = {
   workers_avg: 150,
   workers_peak: 350,
   facility_capacity_workers: 250,
+  concrete_index_m3_per_m2: 0.25,
+  rebar_kg_per_m3: 160,
+  facility_tfa_sqm_per_worker: 2,
+  facility_lt_offset_sqm: 100,
   target_prelim_pct: 12,
   project_value_idr: 0,
   budget_factor: 1,
@@ -1137,6 +1144,10 @@ export const BoqCalculationPage: React.FC = () => {
                   { label: "Duration (mths)", key: "duration_months" as const },
                   { label: "Workers Avg", key: "workers_avg" as const },
                   { label: "Facility Cap", key: "facility_capacity_workers" as const },
+                  { label: "Concrete Index (m3/m2)", key: "concrete_index_m3_per_m2" as const },
+                  { label: "Rebar Ratio (kg/m3)", key: "rebar_kg_per_m3" as const },
+                  { label: "Bedeng TFA / Worker", key: "facility_tfa_sqm_per_worker" as const },
+                  { label: "Bedeng LT Offset", key: "facility_lt_offset_sqm" as const },
                   { label: "FX USD / IDR", key: "fx_usd_idr" as const },
                   { label: "FX JPY / IDR", key: "fx_jpy_idr" as const },
                   { label: "FX SGD / IDR", key: "fx_sgd_idr" as const },
@@ -1155,12 +1166,71 @@ export const BoqCalculationPage: React.FC = () => {
                       type="number"
                       step="any"
                       disabled={!canEdit}
-                      value={outlineParams[f.key]}
+                      value={outlineParams[f.key] ?? 0}
                       onChange={(e) => updateOutline(f.key, Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/70 text-xs font-semibold tabular-nums disabled:bg-slate-50"
                     />
                   </div>
                 ))}
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Tender Type
+                  </label>
+                  <select
+                    disabled={!canEdit}
+                    value={outlineParams.tender_type ?? "build_only"}
+                    onChange={(e) =>
+                      updateOutline(
+                        "tender_type",
+                        e.target.value as BOQOutlineParams["tender_type"]
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-orange-50/70 text-xs font-semibold disabled:bg-slate-50"
+                  >
+                    <option value="build_only">Build Only</option>
+                    <option value="design_and_build">Design &amp; Build</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Budget Category
+                  </label>
+                  <select
+                    disabled={!canEdit}
+                    value={outlineParams.budget_category ?? "minimum"}
+                    onChange={(e) =>
+                      updateOutline(
+                        "budget_category",
+                        e.target.value as BOQOutlineParams["budget_category"]
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-orange-50/70 text-xs font-semibold disabled:bg-slate-50"
+                  >
+                    <option value="minimum">Minimum Budget</option>
+                    <option value="average">Average (Cost Study)</option>
+                    <option value="maximum">Maximum Budget</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-0.5">
+                    Power Option
+                  </label>
+                  <select
+                    disabled={!canEdit}
+                    value={outlineParams.power_supply_option ?? "pln"}
+                    onChange={(e) =>
+                      updateOutline(
+                        "power_supply_option",
+                        e.target.value as BOQOutlineParams["power_supply_option"]
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-orange-50/70 text-xs font-semibold disabled:bg-slate-50"
+                  >
+                    <option value="pln">Opt 1: PLN + Fuel</option>
+                    <option value="genset">Opt 2: Genset + Fuel</option>
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100 text-xs">
