@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0.0",
+  "target_platform": "SharePoint Lists (M365 Standard Connector)",
+  "guardrails": {
+    "allow_lookup_columns": false,
+    "allow_commercial_fields": false,
+    "composite_item_id_pattern": "<project_id>_<pkg_code>_<seq>",
+    "date_delegation_type": "Number (YYYYMMDD)"
+  },
+  "lists": {
+    "LongLead_Items": {
+      "description": "Role-sliced Long-Lead Material & Submittal tracker joined to Dim_WBS_Ref",
+      "columns": [
+        { "name": "item_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "project_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "pkg_code", "type": "Text", "indexed": true, "required": true },
+        { "name": "wbs_code", "type": "Text", "indexed": true, "required": true },
+        { "name": "item_name", "type": "Text", "indexed": false, "required": true },
+        { "name": "ros_date_int", "type": "Number", "indexed": true, "required": true },
+        { "name": "buffer_days_target", "type": "Number", "indexed": false, "required": true },
+        { "name": "submittal_status", "type": "Text", "indexed": true, "required": true, "allowed": ["Not Started", "Submitted", "Rev & Resubmit", "Approved"] },
+        { "name": "submittal_due_int", "type": "Number", "indexed": false, "required": false },
+        { "name": "submittal_approved_int", "type": "Number", "indexed": false, "required": false },
+        { "name": "acc_ref_id", "type": "Text", "indexed": false, "required": false },
+        { "name": "acc_link", "type": "Text", "indexed": false, "required": false },
+        { "name": "procurement_stage", "type": "Text", "indexed": true, "required": true, "allowed": ["RFQ", "PO Issued", "Fabrication", "Shipped", "Delivered"] },
+        { "name": "po_target_int", "type": "Number", "indexed": false, "required": false },
+        { "name": "po_actual_int", "type": "Number", "indexed": false, "required": false },
+        { "name": "lead_time_days", "type": "Number", "indexed": false, "required": true },
+        { "name": "eta_site_int", "type": "Number", "indexed": true, "required": false },
+        { "name": "vendor_code", "type": "Text", "indexed": false, "required": false },
+        { "name": "stage_owner_email", "type": "Text", "indexed": true, "required": true },
+        { "name": "last_verified_date_int", "type": "Number", "indexed": true, "required": true },
+        { "name": "last_verified_by", "type": "Text", "indexed": false, "required": true }
+      ]
+    },
+    "LongLead_Events": {
+      "description": "Append-only audit log of stage and ETA changes",
+      "columns": [
+        { "name": "event_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "item_id", "type": "Text", "indexed": true, "required": true },
+        { "name": "field_changed", "type": "Text", "indexed": true, "required": true },
+        { "name": "old_value", "type": "Text", "indexed": false, "required": false },
+        { "name": "new_value", "type": "Text", "indexed": false, "required": true },
+        { "name": "reason_code", "type": "Text", "indexed": true, "required": true },
+        { "name": "changed_date_int", "type": "Number", "indexed": true, "required": true },
+        { "name": "changed_by_email", "type": "Text", "indexed": false, "required": true }
+      ]
+    }
+  }
+}
