@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Immutable MPR snapshot schema joining DX-01 DSR and DX-02 Long-Lead data at cutoff_date_int",
+  "required_root_fields": [
+    "data_classification",
+    "project_id",
+    "report_month",
+    "cutoff_date_int",
+    "snapshot_hash",
+    "review_status",
+    "wbs_baseline",
+    "dsr_headers",
+    "dsr_progress_lines",
+    "dsr_resource_lines",
+    "dsr_blockers",
+    "long_lead_items",
+    "data_gaps"
+  ],
+  "allowed_review_status": ["Draft", "In Review", "Approved", "Final"],
+  "gate_rules": {
+    "baseline_weight_sum_pct": 100.0,
+    "weight_tolerance_pct": 0.01,
+    "approved_dsr_status_only": "Approved",
+    "stale_long_lead_days": 7
+  }
+}
