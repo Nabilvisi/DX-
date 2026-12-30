@@ -39,7 +39,7 @@
 | 17 | Engineering Knowledge RAG | Lost institutional lessons across archives | Engineering, Planning | Curated role-scoped RAG assistant | PostgreSQL pgvector, Ollama, Entra ID | High | Medium | P1 | 3–6 mos | Idea |
 | 18 | Executive Portfolio Command | Slow, inconsistent monthly PPTX reporting | Exec Mgmt, PM | Standardized cross-project KPI warehouse | SQL/PostgreSQL, Python ETL, Power BI | Very High | Med–High | P2 | 6–12 mos | Idea |
 | 19 | Cross-Project Resource Planner | Informal Excel allocation of key staff/plant | Mgmt, Planning, HR | Combine PLANIE demand + active rosters | SharePoint/SQL, Power BI, Python | High | Low–Med | P2 | 3–6 mos | Idea |
-| 20 | Automated MPR Drafting Engine | 2–4 days/mo lost building progress decks | Planning, PM | Auto-generated PPTX/PDF + AI variance draft | Python (`python-pptx`), SQL, Ollama | High | Low–Med | P1 | 0–3 mos | Idea |
+| 20 | Automated MPR Drafting Engine | 2–4 days/mo lost building progress decks | Planning, PM | Auto-generated PPTX/PDF + AI variance draft | Python (`python-pptx`), SQL, Ollama | High | Low–Med | P1 | 0–3 mos | PoC |
 
 ---
 

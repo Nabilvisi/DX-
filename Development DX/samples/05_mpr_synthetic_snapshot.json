@@ -1,0 +1,40 @@
+{
+  "data_classification": "SYNTHETIC_ONLY",
+  "project_id": "SYNTH-PRJ-01",
+  "project_name": "Synthetic Industrial Plant Alpha",
+  "report_month": "2027-02",
+  "cutoff_date_int": 20270225,
+  "snapshot_hash": "sha256:synthetic-demo-0000000000000000",
+  "review_status": "Draft",
+  "wbs_baseline": [
+    { "wbs_code": "WBS-01.01", "discipline": "Civil", "activity_name": "Piling Works - Zone A", "weight_pct": "40.00", "planned_pct": "100.00", "uom": "m", "planned_qty": "1200" },
+    { "wbs_code": "WBS-02.01", "discipline": "Structure", "activity_name": "Pile Cap Concrete", "weight_pct": "35.00", "planned_pct": "60.00", "uom": "m3", "planned_qty": "450" },
+    { "wbs_code": "WBS-03.01", "discipline": "MEP", "activity_name": "Main Switchgear & Transformer", "weight_pct": "25.00", "planned_pct": "20.00", "uom": "lot", "planned_qty": "1" }
+  ],
+  "dsr_headers": [
+    { "dsr_id": "SYNTH-PRJ-01_20270220_ZA", "report_date_int": 20270220, "zone_code": "ZA", "status": "Approved" },
+    { "dsr_id": "SYNTH-PRJ-01_20270224_ZA", "report_date_int": 20270224, "zone_code": "ZA", "status": "Approved" },
+    { "dsr_id": "SYNTH-PRJ-01_20270225_ZA", "report_date_int": 20270225, "zone_code": "ZA", "status": "Submitted" }
+  ],
+  "dsr_progress_lines": [
+    { "dsr_id": "SYNTH-PRJ-01_20270220_ZA", "wbs_code": "WBS-01.01", "uom": "m", "actual_qty": "1140" },
+    { "dsr_id": "SYNTH-PRJ-01_20270224_ZA", "wbs_code": "WBS-02.01", "uom": "m3", "actual_qty": "225" },
+    { "dsr_id": "SYNTH-PRJ-01_20270224_ZA", "wbs_code": "WBS-03.01", "uom": "lot", "actual_qty": "0.15" },
+    { "dsr_id": "SYNTH-PRJ-01_20270225_ZA", "wbs_code": "WBS-02.01", "uom": "m3", "actual_qty": "30" }
+  ],
+  "dsr_resource_lines": [
+    { "dsr_id": "SYNTH-PRJ-01_20270224_ZA", "resource_type": "Manpower", "trade_or_equipment": "Civil & Rebar Crew", "headcount_or_units": 42, "operating_hours": 8 },
+    { "dsr_id": "SYNTH-PRJ-01_20270224_ZA", "resource_type": "Equipment", "trade_or_equipment": "Tower Crane / Rig", "headcount_or_units": 3, "operating_hours": 7.5 }
+  ],
+  "dsr_blockers": [
+    { "blocker_id": "BLK-001", "dsr_id": "SYNTH-PRJ-01_20270224_ZA", "wbs_code": "WBS-02.01", "description": "RFI for pile cap dowel detail pending", "severity": "High", "owner_email": "eng.lead@example.invalid", "target_close_date": "2027-02-20T17:00:00Z", "status": "Open" }
+  ],
+  "long_lead_items": [
+    { "item_id": "SYNTH-PRJ-01_MEP_002", "wbs_code": "WBS-03.01", "item_name": "2500kVA Cast-Resin Transformer", "ros_date_int": 20270501, "eta_site_int": 20270520, "submittal_status": "Rev & Resubmit", "last_verified_date_int": 20270210, "stage_owner_email": "eng.mep@example.invalid" },
+    { "item_id": "SYNTH-PRJ-01_MEP_001", "wbs_code": "WBS-03.01", "item_name": "20kV MV Switchgear", "ros_date_int": 20270501, "eta_site_int": 20270420, "submittal_status": "Approved", "last_verified_date_int": 20270222, "stage_owner_email": "proc.mep@example.invalid" }
+  ],
+  "data_gaps": [
+    { "gap_type": "UNAPPROVED_DSR", "ref_id": "SYNTH-PRJ-01_20270225_ZA", "note": "Submitted on cutoff but not yet Approved; excluded from earned actuals" },
+    { "gap_type": "STALE_LONG_LEAD", "ref_id": "SYNTH-PRJ-01_MEP_002", "note": "Last verified 15 days before cutoff (>7d threshold)" }
+  ]
+}
